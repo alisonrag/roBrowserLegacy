@@ -83484,6 +83484,11 @@ var init_Texture = __esmMin((() => {
 			args.unshift(true);
 			oncomplete.apply(canvas, args);
 		};
+		img.onerror = function OnErrorClosure() {
+			if (data.match(/^blob:/)) URL.revokeObjectURL(data);
+			args.unshift(false);
+			oncomplete.apply(null, args);
+		};
 	};
 	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
 		const args = Array.prototype.slice.call(arguments, 2);
@@ -83668,18 +83673,22 @@ function toPowerOfTwo(num) {
 	return Math.pow(2, Math.ceil(Math.log(num) / Math.log(2)));
 }
 /**
-* Load an image and push it to GPU
+* Load an image and push it to GPU, with optional error callback
 *
 * @param {object} gl context
-* @param {string} url
-* @param {function} callback once the image is on gpu
+* @param {string|ArrayBuffer} url
+* @param {function} onload called with WebGLTexture on success
+* @param {function} [onerror] called when loading or GPU upload fails
 */
-function texture(gl, url, callback) {
-	const args = Array.prototype.slice.call(arguments, 3);
+function loadTexture$8(gl, url, onload, onerror) {
 	Texture.load(url, function(success) {
-		if (!success) return;
+		if (!success) {
+			if (onerror) onerror();
+			return;
+		}
 		if (gl.isContextLost()) {
 			console.warn("WebGL::texture - context lost, skipping texture creation");
+			if (onerror) onerror();
 			return;
 		}
 		try {
@@ -83698,11 +83707,25 @@ function texture(gl, url, callback) {
 				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
 				gl.generateMipmap(gl.TEXTURE_2D);
 			} else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-			args.unshift(_texture);
-			callback.apply(null, args);
+			if (onload) onload(_texture);
 		} catch (e) {
 			console.error("WebGL::texture creation error:", e);
+			if (onerror) onerror(e);
 		}
+	});
+}
+/**
+* Load an image and push it to GPU
+*
+* @param {object} gl context
+* @param {string} url
+* @param {function} callback once the image is on gpu
+*/
+function texture(gl, url, callback) {
+	const args = Array.prototype.slice.call(arguments, 3);
+	loadTexture$8(gl, url, (_texture) => {
+		args.unshift(_texture);
+		callback.apply(null, args);
 	});
 }
 /**
@@ -83744,6 +83767,7 @@ var init_WebGL = __esmMin((() => {
 		createShaderProgram,
 		detectBadWebGL,
 		toPowerOfTwo,
+		loadTexture: loadTexture$8,
 		texture,
 		isWebGL2
 	};
@@ -251945,8 +251969,13 @@ var init_EffectTextureCache = __esmMin((() => {
 					waiting: []
 				};
 				cache.set(key, entry);
+				const failEntry = () => {
+					entry.waiting.length = 0;
+					if (cache.get(key) === entry) cache.delete(key);
+				};
+				const uploadTexture = WebGL_default.loadTexture || WebGL_default.texture;
 				Client.loadFile(path, (buffer) => {
-					WebGL_default.texture(gl, buffer, (texture) => {
+					uploadTexture(gl, buffer, (texture) => {
 						if (cache.get(key) !== entry) {
 							if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
 							return;
@@ -251954,8 +251983,8 @@ var init_EffectTextureCache = __esmMin((() => {
 						entry.texture = texture;
 						const waiting = entry.waiting.splice(0);
 						for (let i = 0; i < waiting.length; ++i) waiting[i](texture);
-					});
-				});
+					}, failEntry);
+				}, failEntry);
 			}
 			if (entry.texture) onload(entry.texture);
 			else entry.waiting.push(onload);
@@ -251972,6 +252001,7 @@ var init_EffectTextureCache = __esmMin((() => {
 			const lost = gl.isContextLost && gl.isContextLost();
 			cache.forEach((entry) => {
 				if (entry.texture && !lost) gl.deleteTexture(entry.texture);
+				entry.waiting.length = 0;
 			});
 			cache.clear();
 		}
@@ -252141,6 +252171,8 @@ var init_Cylinder = __esmMin((() => {
 		*/
 		free(gl) {
 			this.ready = false;
+			this.buffer = null;
+			this.texture = null;
 		}
 		/**
 		* Rendering cast
@@ -255862,6 +255894,12 @@ function cleanRepeat(name, AID, effectID) {
 		}
 	});
 }
+function resetConstructor(ctor, gl, reinit) {
+	if (ctor.free) ctor.free(gl);
+	ctor.ready = false;
+	if (reinit && ctor.init) ctor.needInit = true;
+	_initializedCtors.delete(ctor);
+}
 var _gl, _list$3, _initializedCtors, _uniqueId, targetableUnits, traps, EffectManager;
 var init_EffectManager = __esmMin((() => {
 	init_EffectTable();
@@ -255969,18 +256007,42 @@ var init_EffectManager = __esmMin((() => {
 		static free(gl) {
 			Object.keys(_list$3).forEach((key) => {
 				const list = _list$3[key];
-				const constructor = list[0].constructor;
+				const constructor = list[0]?.constructor;
 				list.forEach((item) => {
 					if (item.free) item.free(gl);
 				});
-				if (constructor.free) {
-					constructor.free(gl);
-					_initializedCtors.delete(constructor);
-				}
+				if (constructor) resetConstructor(constructor, gl, false);
 				delete _list$3[key];
 			});
-			_initializedCtors.forEach((ctor) => {
-				if (ctor.free) ctor.free(gl);
+			Array.from(_initializedCtors).forEach((ctor) => {
+				resetConstructor(ctor, gl, false);
+			});
+			_initializedCtors.clear();
+			EffectTextureCache.clear(gl);
+		}
+		/**
+		* Reset GPU resources after WebGL context loss/restoration without dropping live effects
+		*
+		* @param {object} [gl] webgl context
+		*/
+		static reset(gl = _gl) {
+			if (!gl) return;
+			Object.keys(_list$3).forEach((key) => {
+				const list = _list$3[key];
+				if (!list.length) {
+					delete _list$3[key];
+					return;
+				}
+				const constructor = list[0].constructor;
+				list.forEach((item) => {
+					if (item.free) item.free(gl);
+					item.ready = false;
+					if (item.init) item.needInit = true;
+				});
+				resetConstructor(constructor, gl, true);
+			});
+			Array.from(_initializedCtors).forEach((ctor) => {
+				resetConstructor(ctor, gl, true);
 			});
 			_initializedCtors.clear();
 			EffectTextureCache.clear(gl);
@@ -261434,6 +261496,7 @@ var init_Renderer = __esmMin((() => {
 	init_MemoryManager();
 	init_PerfProbe();
 	init_SpriteBatch();
+	init_EffectManager();
 	init_EntityComposer();
 	init_FramePacer();
 	init_preload_helper();
@@ -261569,6 +261632,7 @@ var init_Renderer = __esmMin((() => {
 			PostProcess.restartModules(gl);
 			SpriteBatch.contextRestored();
 			EntityComposer.reset();
+			EffectManager.reset(gl);
 			this.resize();
 			this.render();
 		}

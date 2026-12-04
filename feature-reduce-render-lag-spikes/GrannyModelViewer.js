@@ -252629,6 +252629,7 @@ var init_EffectPrim = __esmMin((() => {
 				0
 			]);
 			this.dirty = true;
+			this._initGen = 0;
 		}
 		/**
 		* Create the buffer and load the texture
@@ -252636,10 +252637,12 @@ var init_EffectPrim = __esmMin((() => {
 		* @param {object} gl context
 		*/
 		init(gl) {
+			const gen = ++this._initGen;
 			this.buffer = gl.createBuffer();
+			this.dirty = true;
 			Client.loadFile(`data/texture/effect/${this.effect.texture}.tga`, (buffer) => {
 				WebGL_default.texture(gl, buffer, (texture) => {
-					if (this.freed) {
+					if (this.freed || gen !== this._initGen) {
 						gl.deleteTexture(texture);
 						return;
 					}
@@ -252647,14 +252650,27 @@ var init_EffectPrim = __esmMin((() => {
 					this.ready = true;
 				});
 			}, () => {
+				if (gen !== this._initGen) return;
 				this.needCleanUp = true;
 			});
+		}
+		/**
+		* Invalidate GPU handles on context reset without permanently disposing the instance
+		*/
+		reset() {
+			this._initGen++;
+			this.ready = false;
+			this.needInit = true;
+			this.dirty = true;
+			this.buffer = null;
+			this.texture = null;
 		}
 		/**
 		* @param {object} gl context
 		*/
 		free(gl) {
 			this.freed = true;
+			this._initGen++;
 			this.ready = false;
 			if (this.buffer) {
 				gl.deleteBuffer(this.buffer);
@@ -255329,6 +255345,7 @@ var init_Trail = __esmMin((() => {
 		}
 		init() {}
 		free() {}
+		reset() {}
 		render(gl, tick) {
 			if (Map_default.mineffect || tick >= this.endTick) {
 				this.needCleanUp = true;
@@ -255907,8 +255924,10 @@ function cleanRepeat(name, AID, effectID) {
 }
 function resetConstructor(ctor, gl, reinit) {
 	if (ctor.free) ctor.free(gl);
-	ctor.ready = false;
-	if (reinit && ctor.init) ctor.needInit = true;
+	if (ctor.init) {
+		ctor.ready = false;
+		if (reinit) ctor.needInit = true;
+	}
 	_initializedCtors.delete(ctor);
 }
 var _gl, _list$3, _initializedCtors, _uniqueId, targetableUnits, traps, EffectManager;
@@ -256046,9 +256065,12 @@ var init_EffectManager = __esmMin((() => {
 				}
 				const constructor = list[0].constructor;
 				list.forEach((item) => {
-					if (item.free) item.free(gl);
-					item.ready = false;
-					if (item.init) item.needInit = true;
+					if (typeof item.reset === "function") item.reset(gl);
+					else if (typeof item.init === "function") {
+						if (item.free) item.free(gl);
+						item.ready = false;
+						item.needInit = true;
+					}
 				});
 				resetConstructor(constructor, gl, true);
 			});

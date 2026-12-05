@@ -334578,7 +334578,7 @@ var init_StatusIcons$2 = __esmMin((() => {
 // src/UI/Components/StatusIcons/StatusIcons.css?raw
 var StatusIcons_default$1;
 var init_StatusIcons$1 = __esmMin((() => {
-	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
+	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n\r\n#StatusIcons .state .pie {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 32px;\r\n	height: 32px;\r\n	pointer-events: none;\r\n	contain: strict;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
 }));
 // src/UI/Components/StatusIcons/StatusIcons.js
 function loadStatusIcon(index) {
@@ -334645,8 +334645,15 @@ function resetElementsPosition() {
 */
 function removeElementIndex(index) {
 	if (!(index in _status)) return;
-	const element = _status[index].element;
+	const item = _status[index];
+	const element = item.element;
 	if (element && element.parentNode) element.parentNode.removeChild(element);
+	if (_hoveredStatus === item) _hoveredStatus = null;
+	const listIdx = _statusList.indexOf(item);
+	if (listIdx !== -1) {
+		_statusList.splice(listIdx, 1);
+		if (_cursor > listIdx) _cursor--;
+	}
 	ScreenEffectManager.cleanStatusEffect(index);
 	delete _status[index];
 }
@@ -334661,10 +334668,23 @@ function createElement(index) {
 	const canvas = document.createElement("canvas");
 	canvas.width = 32;
 	canvas.height = 32;
+	const pie = document.createElement("div");
+	pie.className = "pie";
+	pie.style.display = "none";
 	state.appendChild(canvas);
-	_status[index] = {};
-	_status[index].element = state;
-	_status[index].ctx = canvas.getContext("2d");
+	state.appendChild(pie);
+	const item = {};
+	_status[index] = item;
+	_statusList.push(item);
+	item.element = state;
+	item.ctx = canvas.getContext("2d");
+	item.pie = pie;
+	item._iconDrawn = false;
+	item._lastCheck = 0;
+	item._lastStep = -1;
+	item._lastColor = null;
+	item._lastText = null;
+	item._hovered = false;
 	if (StatusInfo[index].descript) {
 		const info = document.createElement("div");
 		info.className = "description";
@@ -334681,6 +334701,17 @@ function createElement(index) {
 		if (time.length) {
 			_status[index].time = time[0];
 			_status[index].timeTick = 0;
+			state.addEventListener("mouseenter", () => {
+				if (_status[index]) {
+					_status[index]._hovered = true;
+					_hoveredStatus = _status[index];
+					updateStatusTime(_status[index], Renderer.tick);
+				}
+			});
+			state.addEventListener("mouseleave", () => {
+				if (_status[index]) _status[index]._hovered = false;
+				if (_hoveredStatus === _status[index]) _hoveredStatus = null;
+			});
 		}
 		state.appendChild(info);
 	}
@@ -334703,14 +334734,36 @@ function addElement$4(element) {
 	if (container) container.appendChild(element);
 }
 /**
+* Update the tooltip remaining-time text for a hovered status icon.
+*
+* @param {object} status
+* @param {number} now
+*/
+function updateStatusTime(status, now) {
+	if (!status.time) return;
+	const end = Math.max(now, status.end);
+	const tick = (end - now) / 1e3 | 0;
+	const seconds = tick % 60;
+	const minutes = tick / 60 | 0;
+	const text = now >= end || status.end === 1e400 ? "" : (minutes ? `${minutes} ${DB.getMessage(1807, "minute")} ` : "") + `${seconds} ${DB.getMessage(1808, "second")}`;
+	if (text !== status._lastText) {
+		status._lastText = text;
+		status.time.textContent = text;
+	}
+}
+/**
 * Rendering a status icon
 *
 * @param {object} status
-* @param {number} tick
+* @param {number} now
 */
 function renderStatus(status, now) {
 	if (!status.img) return;
-	const ctx = status.ctx;
+	if (!status._iconDrawn) {
+		status._iconDrawn = true;
+		status.ctx.clearRect(0, 0, 32, 32);
+		status.ctx.drawImage(status.img, 0, 0);
+	}
 	const start = status.start;
 	let end = status.end;
 	let color, perc;
@@ -334720,38 +334773,43 @@ function renderStatus(status, now) {
 		perc = 1 - (end - now) / 6e4;
 	} else {
 		color = "rgba(255,255,255,0.65)";
-		perc = (now - start) / (end - 6e4 - start);
+		perc = end === 1e400 ? 0 : (now - start) / (end - 6e4 - start);
 	}
-	ctx.clearRect(0, 0, 32, 32);
-	ctx.drawImage(status.img, 0, 0);
-	ctx.fillStyle = color;
-	ctx.beginPath();
-	ctx.arc(16, 16, 24, 1.5 * Math.PI, (1.5 + perc * 2) % 2 * Math.PI);
-	ctx.lineTo(16, 16);
-	ctx.fill();
-	if (status.time && status.timeTick + 1e3 < now) {
-		status.timeTick = now;
-		const tick = (end - now) / 1e3 | 0;
-		const seconds = tick % 60;
-		const minutes = tick / 60 | 0;
-		status.time.textContent = now >= end || end === 1e400 ? "" : (minutes ? `${minutes} ${DB.getMessage(1807, "minute")} ` : "") + `${seconds} ${DB.getMessage(1808, "second")}`;
+	const step = Math.round(Math.max(0, Math.min(1, perc)) * 64);
+	if (step !== status._lastStep || color !== status._lastColor) {
+		status._lastStep = step;
+		status._lastColor = color;
+		if (step <= 0) status.pie.style.display = "none";
+		else {
+			const deg = Math.round(step / 64 * 360);
+			status.pie.style.display = "";
+			status.pie.style.background = `conic-gradient(${color} ${deg}deg, transparent 0)`;
+		}
 	}
 }
 /**
-* Rendering status icons progressbar
+* Rendering status icons progressbar (staggered across frames for 100+ buffs)
 *
 * @param {number} tick
 */
 function rendering$1(tick) {
-	const indexes = Object.keys(_status);
-	const count = indexes.length;
-	const time_now = Date.now();
-	if (time_now - _last_updated_time > _render_time) {
-		_last_updated_time = time_now;
-		for (let i = 0; i < count; ++i) renderStatus(_status[indexes[i]], tick);
+	if (_hoveredStatus && _hoveredStatus.time && _hoveredStatus.timeTick + 1e3 < tick) {
+		_hoveredStatus.timeTick = tick;
+		updateStatusTime(_hoveredStatus, tick);
+	}
+	const len = _statusList.length;
+	if (!len) return;
+	const count = Math.min(len, MAX_PER_FRAME);
+	for (let i = 0; i < count; ++i) {
+		if (_cursor >= len) _cursor = 0;
+		const status = _statusList[_cursor++];
+		if (tick - status._lastCheck >= _render_time) {
+			status._lastCheck = tick;
+			renderStatus(status, tick);
+		}
 	}
 }
-var StatusIcons, _status, _last_updated_time, _render_time, TKM_ICON_OVERRIDE, StatusIcons_default;
+var StatusIcons, _status, _statusList, _cursor, _hoveredStatus, _render_time, MAX_PER_FRAME, TKM_ICON_OVERRIDE, StatusIcons_default;
 var init_StatusIcons = __esmMin((() => {
 	init_StatusInfo();
 	init_StatusConst();
@@ -334776,8 +334834,11 @@ var init_StatusIcons = __esmMin((() => {
 	*/
 	StatusIcons.needFocus = false;
 	_status = {};
-	_last_updated_time = Date.now();
+	_statusList = [];
+	_cursor = 0;
+	_hoveredStatus = null;
 	_render_time = 500;
+	MAX_PER_FRAME = 10;
 	TKM_ICON_OVERRIDE = {
 		[StatusConst_default.ASPERSIO]: "i_p_SAINT.tga",
 		[StatusConst_default.PROPERTYFIRE]: "i_p_FIRE.tga",
@@ -334806,6 +334867,9 @@ var init_StatusIcons = __esmMin((() => {
 		const container = StatusIcons.getRoot().querySelector("#StatusIcons");
 		if (container) container.innerHTML = "";
 		_status = {};
+		_statusList.length = 0;
+		_cursor = 0;
+		_hoveredStatus = null;
 		ScreenEffectManager.clean();
 	};
 	/**
@@ -334826,11 +334890,16 @@ var init_StatusIcons = __esmMin((() => {
 		_status[index].start = Renderer.tick;
 		_status[index].end = Renderer.tick + life;
 		if (life === 9999) _status[index].end = 1e400;
+		_status[index]._lastStep = -1;
+		_status[index]._lastColor = null;
+		_status[index]._lastText = null;
 		if (_status[index].img) {
 			if (TKM_ICON_OVERRIDE[index]) {
 				const wantVariant = SessionStorage_default.Entity && DB.isTaeKwon(SessionStorage_default.Entity._job) && TKM_ICON_OVERRIDE[index] || null;
-				if (_status[index].tkmVariant !== wantVariant) _status[index].img = null;
-				else return;
+				if (_status[index].tkmVariant !== wantVariant) {
+					_status[index].img = null;
+					_status[index]._iconDrawn = false;
+				} else return;
 			} else return;
 		}
 		loadStatusIcon(index);

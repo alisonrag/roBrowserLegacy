@@ -156632,6 +156632,7 @@ var init_SwitchEquip = __esmMin((() => {
 		SwitchEquip.showSwapTab(currentEquipTabId);
 		const root = SwitchEquip.getRoot();
 		if ((root ? root.querySelector("canvas") : null) && this._host.style.display !== "none") Renderer.render(swaprender);
+		else Renderer.stop(swaprender);
 	};
 	/**
 	* Remove Inventory from window (and so clean up items)
@@ -156655,18 +156656,30 @@ var init_SwitchEquip = __esmMin((() => {
 		}
 	};
 	/**
+	* Show or hide SwitchEquip and start/stop its render callback accordingly.
+	*
+	* @param {boolean} visible
+	*/
+	SwitchEquip.setVisible = function setVisible(visible) {
+		if (!this._host) return;
+		if (visible) {
+			this._host.style.display = "";
+			const root = SwitchEquip.getRoot();
+			if (root ? root.querySelector("canvas") : null) Renderer.render(swaprender);
+		} else {
+			this._host.style.display = "none";
+			Renderer.stop(swaprender);
+		}
+	};
+	/**
 	* Toggle the visibility of the UI,
 	* rendering or stopping the renderer based on visibility.
 	*/
 	SwitchEquip.toggle = function toggle() {
 		if (this._host.style.display === "none") {
-			this._host.style.display = "";
-			Renderer.render(swaprender);
+			this.setVisible(true);
 			this.focus();
-		} else {
-			this._host.style.display = "none";
-			Renderer.stop(swaprender);
-		}
+		} else this.setVisible(false);
 	};
 	/**
 	* Add an equipment to the window
@@ -223550,15 +223563,12 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 				if (SwitchEquip_default.ui) {
 					const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
 					switchUIopen = switchHost.style ? switchHost.style.display !== "none" : false;
-					if (switchHost.style) switchHost.style.display = "none";
+					SwitchEquip_default.setVisible(false);
 				}
 				const switchBtn = root.querySelector(".switch_equip");
 				if (switchBtn) switchBtn.style.display = "none";
 			} else {
-				if (SwitchEquip_default.ui && switchUIopen) {
-					const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
-					if (switchHost.style) switchHost.style.display = "";
-				}
+				if (SwitchEquip_default.ui && switchUIopen) SwitchEquip_default.setVisible(true);
 				const switchBtn = root.querySelector(".switch_equip");
 				if (switchBtn) switchBtn.style.display = "";
 			}
@@ -223623,15 +223633,13 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 		if (Component.getRoot().querySelector("canvas") && this._host.style.display !== "none") Renderer.render(renderCharacter);
 		if (switchEquip) {
 			SwitchEquip_default.append(switchappend);
-			if (SwitchEquip_default.ui) {
-				const switchHost = SwitchEquip_default._host || SwitchEquip_default.ui;
-				if (switchHost.style) switchHost.style.display = "none";
-			}
+			SwitchEquip_default.setVisible(false);
 		}
 	};
 	Component.onRemove = function onRemove() {
 		if (UIVersionManager.getEquipmentVersion() > 0 && _btnLevelUp && _btnLevelUp.parentNode) _btnLevelUp.remove();
 		Renderer.stop(renderCharacter);
+		if (switchEquip && SwitchEquip_default.ui) SwitchEquip_default.setVisible(false);
 		_list = {};
 		const root = Component.getRoot();
 		root.querySelectorAll(".col1, .col3, .ammo").forEach((el) => {

@@ -262347,6 +262347,7 @@ var init_Renderer = __esmMin((() => {
 	init_MemoryManager();
 	init_PerfProbe();
 	init_Thread();
+	init_Client();
 	init_SpriteBatch();
 	init_EffectManager();
 	init_EntityComposer();
@@ -262486,6 +262487,7 @@ var init_Renderer = __esmMin((() => {
 			EntityComposer.reset();
 			EffectManager.reset(gl);
 			this.resize();
+			Client.resumePendingGpuUploads();
 			this.render();
 		}
 		/**
@@ -368369,6 +368371,15 @@ var init_PacketVerManager = __esmMin((() => {
 }));
 // src/Core/Client.js
 var Client_exports = /* @__PURE__ */ __exportAll({ default: () => Client });
+async function getActiveGLContext() {
+	const Renderer = (await __vitePreload(async () => {
+		const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
+		return { default: __vite_default__ };
+	}, void 0, import.meta.url)).default;
+	const gl = Renderer.getContext();
+	if (Renderer.contextLost || !gl || gl.isContextLost && gl.isContextLost()) return null;
+	return gl;
+}
 function cacheResponseFor(filename, callback) {
 	const generation = dbFileGeneration;
 	return function(data, error, input) {
@@ -368466,10 +368477,15 @@ async function onFileLoaded(data, error, input) {
 			});
 			return;
 		case "str":
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			layers = data.layers;
 			for (i = 0; i < data.layernum; ++i) {
 				layers[i].materials = new Array(layers[i].texcnt);
@@ -368484,10 +368500,15 @@ async function onFileLoaded(data, error, input) {
 			MemoryManager.set(input.filename, data, error);
 			return;
 		case "spr":
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			frames = data.frames;
 			count = frames.length;
 			for (i = 0; i < count; i++) {
@@ -368513,10 +368534,15 @@ async function onFileLoaded(data, error, input) {
 			return;
 		case "pal": {
 			const enableMipmap = Configs.get("enableMipmap");
-			gl = (await __vitePreload(async () => {
-				const { default: __vite_default__ } = await Promise.resolve().then(() => (init_Renderer(), Renderer_exports));
-				return { default: __vite_default__ };
-			}, void 0, import.meta.url)).default.getContext();
+			gl = await getActiveGLContext();
+			if (!gl) {
+				_pendingGpuUploads.push({
+					data,
+					error,
+					input
+				});
+				return;
+			}
 			texture = gl.createTexture();
 			palette = new Uint8Array(data);
 			gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -368533,7 +368559,7 @@ async function onFileLoaded(data, error, input) {
 	}
 	MemoryManager.set(input.filename, data, error);
 }
-var DB_FILE_PATTERN, dbFileGeneration, Client;
+var DB_FILE_PATTERN, dbFileGeneration, _pendingGpuUploads, Client;
 var init_Client = __esmMin((() => {
 	init_Executable();
 	init_Configs();
@@ -368546,6 +368572,7 @@ var init_Client = __esmMin((() => {
 	init_preload_helper();
 	DB_FILE_PATTERN = /\.(?:lua|lub|txt|csv|xml|bson|otf)$/i;
 	dbFileGeneration = 0;
+	_pendingGpuUploads = [];
 	Client = class Client {
 		/**
 		* Initialize Client
@@ -368624,6 +368651,17 @@ var init_Client = __esmMin((() => {
 		static invalidateDBFiles() {
 			dbFileGeneration++;
 			for (const filename of MemoryManager.search(DB_FILE_PATTERN)) MemoryManager.remove(null, filename);
+		}
+		/**
+		* Resume GPU texture uploads that were deferred while WebGL context was lost.
+		*/
+		static resumePendingGpuUploads() {
+			if (!_pendingGpuUploads.length) return;
+			const pending = _pendingGpuUploads.splice(0);
+			for (let i = 0; i < pending.length; i++) {
+				const item = pending[i];
+				onFileLoaded(item.data, item.error, item.input);
+			}
 		}
 		/**
 		* Get and load files from Game Data files

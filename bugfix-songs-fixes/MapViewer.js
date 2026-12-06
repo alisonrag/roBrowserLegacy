@@ -264479,7 +264479,7 @@ function loadSharedTexture(gl, filename, onReady) {
 		if (_pendingTextures.get(filename) === waiters) _pendingTextures.delete(filename);
 		waiters.forEach((cb) => cb(null));
 	};
-	Client.getFile(filename, (buffer) => {
+	Client.getRawFile(filename, (buffer) => {
 		if (!buffer || !_program$13) {
 			failPending();
 			return;
@@ -369184,6 +369184,25 @@ var init_Client = __esmMin((() => {
 				args: args || null
 			}, cacheResponseFor(filename, onFileGetted));
 			return MemoryManager.get(filename, onload, onerror);
+		}
+		/**
+		* Get raw file bytes from Game Data files in a separate cache namespace so
+		* raw buffers never collide with Client.loadFile's processed asset entries.
+		*
+		* @param {string} filename
+		* @param {function} onload
+		* @param {function} onerror
+		* @param {object} [args]
+		*/
+		static getRawFile(filename, onload, onerror, args) {
+			const cacheKey = "raw:" + filename;
+			if (!MemoryManager.exist(cacheKey)) Thread.send("GET_FILE", {
+				filename,
+				args: args || null
+			}, (data, error) => {
+				MemoryManager.set(cacheKey, data, error);
+			});
+			return MemoryManager.get(cacheKey, onload, onerror);
 		}
 		/**
 		* Get files from Game Data files

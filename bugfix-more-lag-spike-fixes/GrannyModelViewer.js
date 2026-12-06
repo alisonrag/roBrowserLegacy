@@ -256496,8 +256496,19 @@ var init_WaterfallEffect = __esmMin((() => {
 // src/Renderer/EffectManager.js
 function prewarm(gl) {
 	if (!gl || gl.isContextLost && gl.isContextLost()) return;
-	for (let i = 0; i < PREWARM_CTORS.length; ++i) {
-		const ctor = PREWARM_CTORS[i];
+	const ctors = [
+		StrEffect,
+		TwoDEffect,
+		ThreeDEffect,
+		Cylinder,
+		EffectPrim,
+		Level99Bubble,
+		RsmEffect,
+		QuadHorn,
+		Trail
+	];
+	for (let i = 0; i < ctors.length; ++i) {
+		const ctor = ctors[i];
 		if (!ctor.ready && typeof ctor.init === "function") {
 			ctor.init(gl);
 			ctor.needInit = false;
@@ -256683,7 +256694,7 @@ function resetConstructor(ctor, gl, reinit) {
 	}
 	_initializedCtors.delete(ctor);
 }
-var _gl, _list$3, _keys, _keysDirty, _center, _initializedCtors, PREWARM_CTORS, _uniqueId, targetableUnits, traps, EffectManager;
+var _gl, _list$3, _keys, _keysDirty, _center, _initializedCtors, _uniqueId, targetableUnits, traps, EffectManager;
 var init_EffectManager = __esmMin((() => {
 	init_EffectTable();
 	init_SkillEffect();
@@ -256724,17 +256735,6 @@ var init_EffectManager = __esmMin((() => {
 	_keysDirty = true;
 	_center = /* @__PURE__ */ new Float32Array(3);
 	_initializedCtors = /* @__PURE__ */ new Set();
-	PREWARM_CTORS = [
-		StrEffect,
-		TwoDEffect,
-		ThreeDEffect,
-		Cylinder,
-		EffectPrim,
-		Level99Bubble,
-		RsmEffect,
-		QuadHorn,
-		Trail
-	];
 	_uniqueId = 1;
 	targetableUnits = [SkillUnitConst_default.UNT_ICEWALL, SkillUnitConst_default.UNT_REVERBERATION];
 	traps = [

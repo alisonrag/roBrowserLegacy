@@ -264421,6 +264421,13 @@ var init_SongEffect$1 = __esmMin((() => {
 	SongEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nin float vAlpha;\r\nout vec4 fragColor;\r\n\r\nuniform sampler2D uDiffuse;\r\nuniform vec3 uColor;\r\nuniform bool uKeyBlack;\r\n\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\n\r\nvoid main(void) {\r\n    if (vAlpha <= 0.0) {\r\n        discard;\r\n    }\r\n\r\n    vec4 textureSample = texture(uDiffuse, vTextureCoord.st);\r\n\r\n    if (textureSample.a == 0.0) {\r\n        discard;\r\n    }\r\n\r\n    if (uKeyBlack && textureSample.r < 0.1 && textureSample.g < 0.1 && textureSample.b < 0.1) {\r\n        discard;\r\n    }\r\n\r\n    fragColor = vec4(textureSample.rgb * uColor, textureSample.a * vAlpha);\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = smoothstep(uFogNear, uFogFar, depth);\r\n        fragColor       = mix(fragColor, vec4(uFogColor, fragColor.w), fogFactor);\r\n    }\r\n}\r\n";
 }));
 // src/Renderer/Effects/SongEffect.js
+function toTextureSource(filename, buffer) {
+	if (typeof buffer === "string") return buffer;
+	const extMatch = filename.match(/\.([^.]+)$/);
+	const ext = extMatch ? extMatch[1].toLowerCase() : "";
+	if (ext === "tga") return buffer;
+	return URL.createObjectURL(new Blob([buffer], { type: "image/" + ext }));
+}
 function loadSharedTexture(gl, filename, onReady) {
 	if (_textureCache.has(filename)) {
 		onReady(_textureCache.get(filename));
@@ -264432,21 +264439,27 @@ function loadSharedTexture(gl, filename, onReady) {
 	}
 	const waiters = [onReady];
 	_pendingTextures.set(filename, waiters);
-	Client.loadFile(filename, (buffer) => {
-		WebGL_default.texture(gl, buffer, (texture) => {
+	const failPending = () => {
+		if (_pendingTextures.get(filename) === waiters) _pendingTextures.delete(filename);
+		waiters.forEach((cb) => cb(null));
+	};
+	Client.getFile(filename, (buffer) => {
+		if (!buffer || !_program$13) {
+			failPending();
+			return;
+		}
+		const source = toTextureSource(filename, buffer);
+		WebGL_default.loadTexture(gl, source, (texture) => {
 			if (!_program$13) {
-				gl.deleteTexture(texture);
-				_pendingTextures.delete(filename);
+				if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
+				failPending();
 				return;
 			}
 			_textureCache.set(filename, texture);
-			_pendingTextures.delete(filename);
+			if (_pendingTextures.get(filename) === waiters) _pendingTextures.delete(filename);
 			waiters.forEach((cb) => cb(texture));
-		});
-	}, () => {
-		_pendingTextures.delete(filename);
-		waiters.forEach((cb) => cb(null));
-	});
+		}, failPending);
+	}, failPending);
 }
 function getOrCreateBatch(key, texture, additive, isBmp, color) {
 	let batch = _batches.get(key);

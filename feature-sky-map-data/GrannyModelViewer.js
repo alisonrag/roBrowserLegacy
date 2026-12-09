@@ -254368,6 +254368,11 @@ function getPlayerClientPos$1() {
 		(pos[1] + .5 - halfH) * 5
 	];
 }
+function resolveEffectId(params) {
+	const inst = params && params.Inst;
+	if (!inst) return;
+	return inst.effectID ?? inst.effectId;
+}
 var FADEOUT_TAIL_MS$1, MAX_STEPS_PER_FRAME$1, _instance$1, _mapName$2, EFFECT_TO_WEATHER_KIND, CLOUD_WEATHER_EFFECT_IDS, TEXTURE_PATHS$1, CloudWeatherEffect;
 var init_CloudWeatherEffect = __esmMin((() => {
 	init_WebGL();
@@ -254414,10 +254419,10 @@ var init_CloudWeatherEffect = __esmMin((() => {
 	};
 	CloudWeatherEffect = class CloudWeatherEffect {
 		constructor(Params) {
-			this.effectID = Params.Inst.effectId;
+			this.effectID = resolveEffectId(Params);
 			this.ownerAID = Params.Init.ownerAID;
 			this.startTick = Params.Inst.startTick;
-			this.endTick = Params.Inst.endTick;
+			this.endTick = Params.Inst.endTick ?? -1;
 			this._weatherKind = EFFECT_TO_WEATHER_KIND[this.effectID] ?? WEATHER_EFFECT.CLOUD;
 			this._particles = [];
 			this._textures = Object.create(null);
@@ -254466,13 +254471,14 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		static startOrRestart(Params) {
 			const now = Params.Inst.startTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
+			const effectId = resolveEffectId(Params);
 			if (_mapName$2 !== currentMap) {
 				if (_instance$1) _instance$1.free();
 				_instance$1 = null;
 				_mapName$2 = currentMap;
 			}
 			if (_instance$1 && !_instance$1.needCleanUp) {
-				if (_instance$1.effectID !== Params.Inst.effectId) {
+				if (_instance$1.effectID !== effectId) {
 					_instance$1.free();
 					_instance$1 = null;
 				} else {

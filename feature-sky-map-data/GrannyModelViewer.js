@@ -254368,7 +254368,7 @@ function getPlayerClientPos$1() {
 		(pos[1] + .5 - halfH) * 5
 	];
 }
-var FADEOUT_TAIL_MS$1, MAX_STEPS_PER_FRAME$1, _instance$1, _mapName$2, EFFECT_TO_WEATHER_KIND, TEXTURE_PATHS$1, CloudWeatherEffect;
+var FADEOUT_TAIL_MS$1, MAX_STEPS_PER_FRAME$1, _instance$1, _mapName$2, EFFECT_TO_WEATHER_KIND, CLOUD_WEATHER_EFFECT_IDS, TEXTURE_PATHS$1, CloudWeatherEffect;
 var init_CloudWeatherEffect = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -254397,6 +254397,7 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		1115: WEATHER_EFFECT.CN_METEOR,
 		1145: WEATHER_EFFECT.HAMMER_OF_GOD
 	};
+	CLOUD_WEATHER_EFFECT_IDS = new Set(Object.keys(EFFECT_TO_WEATHER_KIND).map(Number));
 	TEXTURE_PATHS$1 = {
 		cloud1: "data/texture/effect/cloud1.tga",
 		cloud2: "data/texture/effect/cloud2.tga",
@@ -254420,6 +254421,7 @@ var init_CloudWeatherEffect = __esmMin((() => {
 			this._weatherKind = EFFECT_TO_WEATHER_KIND[this.effectID] ?? WEATHER_EFFECT.CLOUD;
 			this._particles = [];
 			this._textures = Object.create(null);
+			this._texGen = 0;
 			this._lastTick = 0;
 			this._accumulator = 0;
 			this._stepOpts = {
@@ -254433,6 +254435,15 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		}
 		static isActive() {
 			return _instance$1;
+		}
+		static supportsEffect(effectId) {
+			return CLOUD_WEATHER_EFFECT_IDS.has(effectId);
+		}
+		static reset(gl) {
+			if (!_instance$1) return;
+			_instance$1._texGen++;
+			_instance$1._textures = Object.create(null);
+			if (gl) _instance$1.loadNeededTextures(gl);
 		}
 		static beforeRender() {
 			SpriteRenderer.shadow = 1;
@@ -254489,8 +254500,9 @@ var init_CloudWeatherEffect = __esmMin((() => {
 			}
 			this.afterRender(gl);
 		}
-		static stop(ownerAID, tick) {
+		static stop(ownerAID, tick, effectId = null) {
 			if (!_instance$1) return;
+			if (effectId !== null && effectId !== void 0 && _instance$1.effectID !== effectId) return;
 			const now = tick || Renderer.tick;
 			if (_instance$1.endTick === -1) _instance$1.endTick = now + FADEOUT_TAIL_MS$1;
 		}
@@ -254506,19 +254518,24 @@ var init_CloudWeatherEffect = __esmMin((() => {
 				mapName: _mapName$2,
 				getTerrainClientY: getTerrainClientY$1
 			});
+			this.loadNeededTextures(gl);
+		}
+		loadNeededTextures(gl) {
+			if (!gl || !this._particles.length) return;
+			const gen = this._texGen;
 			const neededTextures = /* @__PURE__ */ new Set();
 			for (let i = 0; i < this._particles.length; i++) {
 				const texList = this._particles[i].textures;
 				for (let t = 0; t < texList.length; t++) neededTextures.add(texList[t]);
 			}
 			neededTextures.forEach((name) => {
-				if (TEXTURE_PATHS$1[name]) this.loadCloudTexture(gl, name, TEXTURE_PATHS$1[name]);
+				if (TEXTURE_PATHS$1[name]) this.loadCloudTexture(gl, name, TEXTURE_PATHS$1[name], gen);
 			});
 		}
-		loadCloudTexture(gl, name, path) {
+		loadCloudTexture(gl, name, path, gen) {
 			Client.loadFile(path, (buffer) => {
 				WebGL_default.texture(gl, buffer, (texture) => {
-					if (!this._textures) {
+					if (!this._textures || gen !== this._texGen) {
 						if (!gl.isContextLost()) gl.deleteTexture(texture);
 						return;
 					}
@@ -261179,17 +261196,26 @@ function getPlayerClientPos() {
 */
 function ensureGpuResources(gl) {
 	if (_gl !== gl) {
+		invalidateGpuState();
 		_gl = gl;
-		_program$24 = null;
-		_vbo = null;
-		_ibo = null;
-		_quadCapacity = 0;
-		_textures$6.fill(null);
-		_textureRequested.fill(0);
 	}
 	if (!_program$24) _program$24 = WebGL_default.createShaderProgram(gl, Sky_default$2, Sky_default$1);
 	if (!_vbo) _vbo = gl.createBuffer();
 	if (!_ibo || _quadCapacity === 0) ensureQuadCapacity(gl, INITIAL_QUAD_CAPACITY);
+}
+/**
+* Drop GPU handles and texture cache without deleting them (for context loss / GL switch).
+*/
+function invalidateGpuState() {
+	_gpuGen++;
+	_gl = null;
+	_program$24 = null;
+	_vbo = null;
+	_ibo = null;
+	_quadCapacity = 0;
+	_textures$6.fill(null);
+	_textureRequested.fill(0);
+	_appliedClearColor.fill(-1);
 }
 /**
 * Ensure vertex scratch buffer and index buffer can hold `neededQuads` quads.
@@ -261228,15 +261254,56 @@ function requestTexture(gl, name) {
 	const idx = TEXTURE_INDEX[name];
 	if (idx === void 0 || _textureRequested[idx]) return;
 	_textureRequested[idx] = 1;
+	const gen = _gpuGen;
 	Client.loadFile(TEXTURE_PATHS[name], function(buffer) {
 		WebGL_default.texture(gl, buffer, function(texture) {
-			if (_gl !== gl) {
+			if (_gl !== gl || gen !== _gpuGen) {
 				if (!gl.isContextLost()) gl.deleteTexture(texture);
 				return;
 			}
 			_textures$6[idx] = texture;
 		});
 	});
+}
+function entryNeedsRenderer(entry) {
+	if (!entry) return false;
+	return Boolean(entry.Star_Effect) || Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0 || Array.isArray(entry.Old_Cloud_Effect) && entry.Old_Cloud_Effect.length > 0;
+}
+function requestSkyTextures(gl, entry) {
+	if (!entry) return;
+	if (Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0) {
+		requestTexture(gl, "cloud1");
+		requestTexture(gl, "cloud2");
+		requestTexture(gl, "cloud3");
+		requestTexture(gl, "cloud4");
+	}
+	if (entry.Star_Effect) {
+		requestTexture(gl, "star01");
+		requestTexture(gl, "star02");
+		requestTexture(gl, "star03");
+		requestTexture(gl, "star04");
+		requestTexture(gl, "star05");
+		requestTexture(gl, "star06");
+	}
+	if (Array.isArray(entry.Old_Cloud_Effect)) for (let i = 0; i < entry.Old_Cloud_Effect.length; i++) {
+		const kind = entry.Old_Cloud_Effect[i];
+		if (kind === WEATHER_EFFECT.CLOUD4) {
+			requestTexture(gl, "fog1");
+			requestTexture(gl, "fog2");
+			requestTexture(gl, "fog3");
+		} else if (kind === WEATHER_EFFECT.STARS || kind === WEATHER_EFFECT.HAMMER_OF_GOD) {
+			requestTexture(gl, "star01");
+			requestTexture(gl, "star02");
+			requestTexture(gl, "star03");
+			requestTexture(gl, "star04");
+			requestTexture(gl, "star05");
+			requestTexture(gl, "star06");
+		} else {
+			requestTexture(gl, "cloud1");
+			requestTexture(gl, "cloud2");
+			requestTexture(gl, "cloud4");
+		}
+	}
 }
 /**
 * Set gl.clearColor if the effective background color changed.
@@ -261289,40 +261356,21 @@ function init$8(gl, mapname) {
 	}
 	_backgroundFog = Boolean(entry.BG_Fog);
 	syncClearColor(gl, _baseBgColor);
-	if (!(Boolean(entry.Star_Effect) || Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0 || Array.isArray(entry.Old_Cloud_Effect) && entry.Old_Cloud_Effect.length > 0)) return;
+	if (!entryNeedsRenderer(entry)) return;
 	ensureGpuResources(gl);
-	if (Array.isArray(entry.Cloud_Effect) && entry.Cloud_Effect.length > 0) {
-		requestTexture(gl, "cloud1");
-		requestTexture(gl, "cloud2");
-		requestTexture(gl, "cloud3");
-		requestTexture(gl, "cloud4");
-	}
-	if (entry.Star_Effect) {
-		requestTexture(gl, "star01");
-		requestTexture(gl, "star02");
-		requestTexture(gl, "star03");
-		requestTexture(gl, "star04");
-		requestTexture(gl, "star05");
-		requestTexture(gl, "star06");
-	}
-	if (Array.isArray(entry.Old_Cloud_Effect)) for (let i = 0; i < entry.Old_Cloud_Effect.length; i++) {
-		const kind = entry.Old_Cloud_Effect[i];
-		if (kind === WEATHER_EFFECT.CLOUD4) {
-			requestTexture(gl, "fog1");
-			requestTexture(gl, "fog2");
-			requestTexture(gl, "fog3");
-		} else if (kind === WEATHER_EFFECT.STARS || kind === WEATHER_EFFECT.HAMMER_OF_GOD) {
-			requestTexture(gl, "star01");
-			requestTexture(gl, "star02");
-			requestTexture(gl, "star03");
-			requestTexture(gl, "star04");
-			requestTexture(gl, "star05");
-			requestTexture(gl, "star06");
-		} else {
-			requestTexture(gl, "cloud1");
-			requestTexture(gl, "cloud2");
-			requestTexture(gl, "cloud4");
-		}
+	requestSkyTextures(gl, entry);
+}
+/**
+* Invalidate dead GPU resources on WebGL context loss/restoration while keeping
+* active map sky state intact, and immediately rebuild for the restored context.
+*
+* @param {WebGLRenderingContext} [gl]
+*/
+function reset(gl) {
+	invalidateGpuState();
+	if (gl && !gl.isContextLost() && entryNeedsRenderer(_currentSkyEntry)) {
+		ensureGpuResources(gl);
+		requestSkyTextures(gl, _currentSkyEntry);
 	}
 }
 /**
@@ -261587,15 +261635,9 @@ function free$2(gl) {
 		if (_program$24) gl.deleteProgram(_program$24);
 		for (let i = 0; i < _textures$6.length; i++) if (_textures$6[i]) gl.deleteTexture(_textures$6[i]);
 	}
-	_gl = null;
-	_vbo = null;
-	_ibo = null;
-	_program$24 = null;
-	_quadCapacity = 0;
-	_textures$6.fill(null);
-	_textureRequested.fill(0);
+	invalidateGpuState();
 }
-var STRIDE_FLOATS, STRIDE_BYTES, INITIAL_QUAD_CAPACITY, MAX_STEPS_PER_FRAME, TEXTURE_NAMES, TEXTURE_PATHS, TEXTURE_INDEX, BUCKET_MAP_BASE, BUCKET_SKY_ALPHA_BASE, BUCKET_SKY_ADD_BASE, BUCKET_COUNT, _buckets, _gl, _program$24, _vbo, _ibo, _quadCapacity, _vertexData, _textures$6, _textureRequested, _currentSkyEntry, _currentMapName, _isEclFild01, _mapClouds, _skyClouds, _backgroundFog, _baseBgColor, _effectiveBgColor, _appliedClearColor, _lastTick, _accumulator, _skyStepOpts, Sky_default;
+var STRIDE_FLOATS, STRIDE_BYTES, INITIAL_QUAD_CAPACITY, MAX_STEPS_PER_FRAME, TEXTURE_NAMES, TEXTURE_PATHS, TEXTURE_INDEX, BUCKET_MAP_BASE, BUCKET_SKY_ALPHA_BASE, BUCKET_SKY_ADD_BASE, BUCKET_COUNT, _buckets, _gl, _gpuGen, _program$24, _vbo, _ibo, _quadCapacity, _vertexData, _textures$6, _textureRequested, _currentSkyEntry, _currentMapName, _isEclFild01, _mapClouds, _skyClouds, _backgroundFog, _baseBgColor, _effectiveBgColor, _appliedClearColor, _lastTick, _accumulator, _skyStepOpts, Sky_default;
 var init_Sky = __esmMin((() => {
 	init_WebGL();
 	init_WeatherEffect();
@@ -261649,6 +261691,7 @@ var init_Sky = __esmMin((() => {
 	BUCKET_COUNT = TEXTURE_NAMES.length * 3;
 	_buckets = Array.from({ length: BUCKET_COUNT }, () => []);
 	_gl = null;
+	_gpuGen = 0;
 	_program$24 = null;
 	_vbo = null;
 	_ibo = null;
@@ -261694,6 +261737,7 @@ var init_Sky = __esmMin((() => {
 		applyClearColor,
 		setUpCloudData,
 		render: render$8,
+		reset,
 		free: free$2
 	};
 }));
@@ -265605,6 +265649,8 @@ var init_Renderer = __esmMin((() => {
 	init_Client();
 	init_SpriteBatch();
 	init_EffectManager();
+	init_Sky();
+	init_CloudWeatherEffect();
 	init_EntityComposer();
 	init_FramePacer();
 	init_preload_helper();
@@ -265741,6 +265787,8 @@ var init_Renderer = __esmMin((() => {
 			SpriteBatch.contextRestored();
 			EntityComposer.reset();
 			EffectManager.reset(gl);
+			Sky_default.reset(gl);
+			CloudWeatherEffect.reset(gl);
 			this.resize();
 			Client.resumePendingGpuUploads();
 			this.render();
@@ -355655,9 +355703,9 @@ function onEffect(pkt) {
 				SakuraWeatherEffect.stop(pkt.AID, Renderer.tick);
 				return;
 			}
-		} else if (pkt.effectID === EffectConst_default.EF_CLOUD || pkt.effectID === EffectConst_default.EF_CLOUD2) {
+		} else if (CloudWeatherEffect.supportsEffect(pkt.effectID)) {
 			if (pkt.numdata <= 0) {
-				CloudWeatherEffect.stop(pkt.AID, Renderer.tick);
+				CloudWeatherEffect.stop(pkt.AID, Renderer.tick, pkt.effectID);
 				return;
 			}
 		}

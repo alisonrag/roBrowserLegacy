@@ -83501,6 +83501,19 @@ var init_libgif = __esmMin((() => {
 	};
 }));
 // src/Utils/Texture.js
+/**
+* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
+* whose entire alpha channel is 0, while leaving alpha-masked images intact.
+*
+* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
+* @return {boolean} True if zero-alpha pixels were promoted
+*/
+function promoteZeroAlphaRgbToAlpha(pixels) {
+	if (!pixels || pixels.length < 4) return false;
+	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
+	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
+	return true;
+}
 var Texture, procCanvas$3, procCtx$3;
 var init_Texture = __esmMin((() => {
 	init_Targa();
@@ -83681,6 +83694,34 @@ var init_Texture = __esmMin((() => {
 		Texture.quantize16(imageData.data, alpha);
 		ctx.putImageData(imageData, 0, 0);
 	};
+	/**
+	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
+	*
+	* @param {string|ArrayBuffer} data
+	* @param {object} options
+	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
+	*/
+	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
+		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				const canvas = document.createElement("canvas");
+				canvas.width = tga.header.width;
+				canvas.height = tga.header.height;
+				const ctx = canvas.getContext("2d", { willReadFrequently: true });
+				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
+				promoteZeroAlphaRgbToAlpha(imageData.data);
+				ctx.putImageData(imageData, 0, 0);
+				oncomplete.call(canvas, true);
+			} catch (e) {
+				console.error(e.message);
+				oncomplete.call(null, false);
+			}
+			return;
+		}
+		Texture.load(data, oncomplete);
+	};
 }));
 // src/Utils/WebGL.js
 /**
@@ -83790,15 +83831,16 @@ function toPowerOfTwo(num) {
 	return Math.pow(2, Math.ceil(Math.log(num) / Math.log(2)));
 }
 /**
-* Load an image and push it to GPU, with optional error callback
+* Load an image and push it to GPU, with optional error callback and decode options
 *
 * @param {object} gl context
 * @param {string|ArrayBuffer} url
 * @param {function} onload called with WebGLTexture on success
 * @param {function} [onerror] called when loading or GPU upload fails
+* @param {object} [options] optional decode options forwarded to Texture.loadWithOptions
 */
-function loadTexture$8(gl, url, onload, onerror) {
-	uploadTexture(gl, url, null, onload && ((_texture) => onload(_texture)), onerror);
+function loadTexture$8(gl, url, onload, onerror, options) {
+	uploadTexture(gl, url, null, onload && ((_texture) => onload(_texture)), onerror, options);
 }
 /**
 * @param {object} gl
@@ -83806,9 +83848,10 @@ function loadTexture$8(gl, url, onload, onerror) {
 * @param {boolean|null} alpha the client's 16-bit format to convert to, null to keep the pixels
 * @param {function} onload called with the WebGLTexture, the image's width and height
 * @param {function} [onerror]
+* @param {object} [options]
 */
-function uploadTexture(gl, url, alpha, onload, onerror) {
-	Texture.load(url, function(success) {
+function uploadTexture(gl, url, alpha, onload, onerror, options) {
+	function onTextureLoaded(success) {
 		if (!success) {
 			if (typeof onerror === "function") onerror();
 			return;
@@ -83821,13 +83864,19 @@ function uploadTexture(gl, url, alpha, onload, onerror) {
 		}
 		try {
 			const enableMipmap = Configs.get("enableMipmap");
-			const canvas = document.createElement("canvas");
-			canvas.width = toPowerOfTwo(this.width);
-			canvas.height = toPowerOfTwo(this.height);
-			canvas.getContext("2d").drawImage(this, 0, 0, canvas.width, canvas.height);
+			const potWidth = toPowerOfTwo(this.width);
+			const potHeight = toPowerOfTwo(this.height);
+			let source = this;
+			if (!options || !options.preserveZeroAlphaRgb || potWidth !== this.width || potHeight !== this.height) {
+				const canvas = document.createElement("canvas");
+				canvas.width = potWidth;
+				canvas.height = potHeight;
+				canvas.getContext("2d").drawImage(this, 0, 0, canvas.width, canvas.height);
+				source = canvas;
+			}
 			const _texture = gl.createTexture();
 			gl.bindTexture(gl.TEXTURE_2D, _texture);
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -83840,7 +83889,9 @@ function uploadTexture(gl, url, alpha, onload, onerror) {
 			console.error("WebGL::texture creation error:", e);
 			if (typeof onerror === "function") onerror();
 		}
-	});
+	}
+	if (options) Texture.loadWithOptions(url, options, onTextureLoaded);
+	else Texture.load(url, onTextureLoaded);
 }
 /**
 * Load an image and push it to GPU
@@ -255654,41 +255705,47 @@ var init_EffectTextureCache = __esmMin((() => {
 		* @param {string} path Full VFS path (e.g. 'data/texture/effect/foo.tga')
 		* @param {function} onload Called with the WebGLTexture once ready
 		* @param {string} [cacheKey] Optional key override (e.g. for distinct wrap modes)
+		* @param {function} [onError] Optional error callback when loading/upload fails
+		* @param {object} [options] Optional decode/upload options (e.g. { preserveZeroAlphaRgb: true })
 		*/
-		static getTexture(gl, path, onload, cacheKey, onError) {
+		static getTexture(gl, path, onload, cacheKey, onError, options) {
 			if (!gl || gl.isContextLost && gl.isContextLost()) return;
-			const key = cacheKey || path;
+			const key = cacheKey || (options && options.preserveZeroAlphaRgb ? `${path}#rgb-lum` : path);
 			const cache = getContextCache(gl);
 			let entry = cache.get(key);
-			if (!entry) {
-				entry = {
-					texture: null,
-					waiting: []
-				};
-				cache.set(key, entry);
-				const failEntry = () => {
-					const waiting = entry.waiting.splice(0);
-					if (cache.get(key) === entry) cache.delete(key);
-					for (let i = 0; i < waiting.length; ++i) if (waiting[i].onError) waiting[i].onError();
-				};
-				const uploadTexture = WebGL_default.loadTexture || WebGL_default.texture;
-				Client.loadFile(path, (buffer) => {
-					uploadTexture(gl, buffer, (texture) => {
-						if (cache.get(key) !== entry) {
-							if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
-							return;
-						}
-						entry.texture = texture;
-						const waiting = entry.waiting.splice(0);
-						for (let i = 0; i < waiting.length; ++i) waiting[i].onload(texture);
-					}, failEntry);
-				}, failEntry);
+			if (entry) {
+				if (entry.texture) onload(entry.texture);
+				else entry.waiting.push({
+					onload,
+					onError
+				});
+				return;
 			}
-			if (entry.texture) onload(entry.texture);
-			else entry.waiting.push({
-				onload,
-				onError
-			});
+			entry = {
+				texture: null,
+				waiting: [{
+					onload,
+					onError
+				}]
+			};
+			cache.set(key, entry);
+			const failEntry = () => {
+				const waiting = entry.waiting.splice(0);
+				if (cache.get(key) === entry) cache.delete(key);
+				for (let i = 0; i < waiting.length; ++i) if (waiting[i].onError) waiting[i].onError();
+			};
+			const uploadTexture = WebGL_default.loadTexture || WebGL_default.texture;
+			Client.loadFile(path, (buffer) => {
+				uploadTexture(gl, buffer, (texture) => {
+					if (cache.get(key) !== entry) {
+						if (!gl.isContextLost || !gl.isContextLost()) gl.deleteTexture(texture);
+						return;
+					}
+					entry.texture = texture;
+					const waiting = entry.waiting.splice(0);
+					for (let i = 0; i < waiting.length; ++i) waiting[i].onload(texture);
+				}, failEntry, options);
+			}, failEntry);
 		}
 		/**
 		* Try loading the first available texture from an ordered list of VFS paths.
@@ -255697,14 +255754,15 @@ var init_EffectTextureCache = __esmMin((() => {
 		* @param {string[]} paths Ordered candidate paths
 		* @param {function} onload Called with the first loaded WebGLTexture
 		* @param {function} [isCancelled] Optional predicate checked before trying the next candidate
+		* @param {object} [options] Optional decode/upload options
 		*/
-		static getTextureWithFallback(gl, paths, onload, isCancelled) {
+		static getTextureWithFallback(gl, paths, onload, isCancelled, options) {
 			if (!Array.isArray(paths) || paths.length === 0) return;
 			function tryPath(index) {
 				if (index >= paths.length || isCancelled && isCancelled()) return;
 				EffectTextureCache.getTexture(gl, paths[index], (tex) => {
 					if (!isCancelled || !isCancelled()) onload(tex);
-				}, void 0, () => tryPath(index + 1));
+				}, void 0, () => tryPath(index + 1), options);
 			}
 			tryPath(0);
 		}
@@ -258633,11 +258691,12 @@ var init_LevelAuraEffect = __esmMin((() => {
 			this._freed = false;
 			this.buffer = gl.createBuffer();
 			this.ready = true;
+			const texOptions = { preserveZeroAlphaRgb: true };
 			for (let i = 0; i < BUBBLE_FRAMES$1; i++) EffectTextureCache.getTexture(gl, bubbleTexturePath(i), (tex) => {
 				if (this._freed) return;
 				this.bubbleTextures[i] = tex;
 				if (!this._fallbackBubbleTex) this._fallbackBubbleTex = tex;
-			});
+			}, void 0, void 0, texOptions);
 			EffectTextureCache.getTextureWithFallback(gl, [
 				"data/texture/effect/emp shock.tga",
 				"data/texture/effect/emp shock.bmp",
@@ -258646,14 +258705,14 @@ var init_LevelAuraEffect = __esmMin((() => {
 				"data/texture/effect/ring_blue.tga"
 			], (tex) => {
 				this.shock2Texture = tex;
-			}, () => this._freed);
+			}, () => this._freed, texOptions);
 			EffectTextureCache.getTextureWithFallback(gl, [
 				"data/texture/effect/cir0002.tga",
 				"data/texture/effect/cir0002.bmp",
 				"data/texture/effect/ring_blue.tga"
 			], (tex) => {
 				this.shock3Texture = tex;
-			}, () => this._freed);
+			}, () => this._freed, texOptions);
 		}
 		reset() {
 			this.ready = false;
@@ -259007,7 +259066,7 @@ var init_LevelAuraSubEffect = __esmMin((() => {
 			], (tex) => {
 				this.texture = tex;
 				this.ready = true;
-			}, () => this._freed);
+			}, () => this._freed, { preserveZeroAlphaRgb: true });
 		}
 		reset() {
 			this.ready = false;
@@ -261266,7 +261325,7 @@ var init_EffectManager = __esmMin((() => {
 			if (!(AID == null)) {
 				const entity = EntityManager.get(AID);
 				if (entity) {
-					if (entity.objecttype === entity.constructor.TYPE_EFFECT) EntityManager.remove(AID);
+					if (entity.objecttype === entity.constructor.TYPE_EFFECT && effectID == null) EntityManager.remove(AID);
 					else if (!(effectID == null)) {
 						entity.attachments.remove(effectID);
 						if (entity._hatEffects && entity._hatEffects[effectID]) delete entity._hatEffects[effectID];
@@ -335989,6 +336048,11 @@ var init_EntityAnimations = __esmMin((() => {
 	};
 }));
 // src/Renderer/Entity/EntityAura.js
+function isAuraOwnerEntity(entity) {
+	if (!entity || !entity.constructor) return false;
+	const EntityCtor = entity.constructor;
+	return entity.objecttype === EntityCtor.TYPE_PC || entity.objecttype === EntityCtor.TYPE_HOM;
+}
 function positiveOr(value, fallback) {
 	return value > 0 ? value : fallback;
 }
@@ -336049,8 +336113,8 @@ function resolveEntityAuraPair(entity, serverAuraConfig) {
 	if (isExpandedUpperJob(job)) {
 		if (level !== maxBaseLevelUpperJob) return null;
 		return {
-			first: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura"), EffectConst_default.EF_LEVEL160),
-			second: positiveOr(ExternalSettings.getMaxLevelAura("Default160LvAura_sub"), EffectConst_default.EF_LEVEL160_SUB)
+			first: positiveOr(ExternalSettings.getMaxLevelAura("UpperJobMaxLvAura"), EffectConst_default.EF_LEVEL185),
+			second: positiveOr(ExternalSettings.getMaxLevelAura("UpperJobMaxLvAura_sub"), EffectConst_default.EF_LEVEL185_SUB)
 		};
 	}
 	if (isHomun || isHomunculus(job)) {
@@ -336153,12 +336217,17 @@ var init_EntityAura = __esmMin((() => {
 			this.lastAuraState = 0;
 			this.activeEffects = [];
 			this._effectManager = null;
+			this._removing = false;
 		}
 		/**
 		* Show or update aura for the attached entity.
 		*/
 		load(effectManager) {
 			if (!effectManager) return;
+			if (!isAuraOwnerEntity(this.entity)) {
+				if (this.isLoaded || this.activeEffects.length > 0) this.remove(effectManager);
+				return;
+			}
 			this._effectManager = effectManager;
 			const gid = this.entity.GID;
 			const liveEntity = EntityManager.get(gid);
@@ -336195,12 +336264,17 @@ var init_EntityAura = __esmMin((() => {
 		* Hide aura
 		*/
 		remove(effectManager) {
-			const manager = effectManager || this._effectManager;
-			if (manager && this.entity && this.entity.GID >= 0) {
-				const toRemove = this.activeEffects.length > 0 ? this.activeEffects : ALL_AURA_EFFECT_IDS;
-				manager.remove(null, this.entity.GID, toRemove);
+			if (this._removing) return;
+			this._removing = true;
+			try {
+				const manager = effectManager || this._effectManager;
+				const entity = this.entity;
+				const toRemove = this.activeEffects.length > 0 ? this.activeEffects.slice() : isAuraOwnerEntity(entity) ? ALL_AURA_EFFECT_IDS : [];
+				this.free();
+				if (manager && entity && entity.GID >= 0 && toRemove.length > 0) manager.remove(null, entity.GID, toRemove);
+			} finally {
+				this._removing = false;
 			}
-			this.free();
 		}
 		/**
 		* Reset local aura state

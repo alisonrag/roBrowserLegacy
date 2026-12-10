@@ -274180,6 +274180,23 @@ var init_WarlockSphere = __esmMin((() => {
 }));
 // src/DB/Effects/EffectTable.js
 var EffectTable_exports = /* @__PURE__ */ __exportAll({ default: () => EffectTable_default });
+/**
+* Build an entity-attached FUNC effect entry that spawns via `createEffect(Params)`
+* only when `Params.Init.ownerEntity` is present.
+*
+* @param {Function} createEffect
+* @return {object}
+*/
+function attachedOwnerEffect(createEffect) {
+	return {
+		type: "FUNC",
+		attachedEntity: true,
+		func: function(Params) {
+			if (!Params.Init.ownerEntity) return;
+			this.add(createEffect(Params), Params);
+		}
+	};
+}
 var ServiceEffects, getBragiSpellNote, DissonanceEffects, LullabyEffects, MrKimEffects, EtChaosEffects, DrumEffects, NibelungEffects, LokiEffects, AbyssEffects, SiegfiedEffects, WhistleEffects, SinEffects, AppleEffects, UglyEffects, HummingEffects, ForgetEffects, FortuneEffects, GospelEffects, FogEffects, GravityEffects, EvillandEffects, EffectTable_default;
 var init_EffectTable = __esmMin((() => {
 	init_RainWeather();
@@ -280722,7 +280739,7 @@ var init_EffectTable = __esmMin((() => {
 			wav: "effect/±â°øÆ÷",
 			attachedEntity: true
 		}],
-		362: [{}],
+		362: [attachedOwnerEffect((Params) => new Level99Bubble(Params.Init.ownerEntity.position, "whitelight.tga", Params.Inst.startTick, 1))],
 		363: [{
 			type: "SPR",
 			file: "vallentine",
@@ -281193,8 +281210,8 @@ var init_EffectTable = __esmMin((() => {
 				this.add(new BlueTile(Params.Inst.position, Params.Inst.startTick), Params);
 			}
 		}],
-		397: [{}],
-		398: [{}],
+		397: [attachedOwnerEffect((Params) => new SwirlingAura(Params.Init.ownerEntity.position, "ring_blue.tga", Params.Inst.startTick))],
+		398: [attachedOwnerEffect((Params) => new GroundAura(Params.Init.ownerEntity.position, 100, 15, "pikapika2.bmp", Params.Inst.startTick))],
 		399: [
 			{
 				wav: "effect/Çìµå Å©·¯½¬",

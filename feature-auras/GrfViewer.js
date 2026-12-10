@@ -336130,9 +336130,20 @@ function resolveEntityAuraPair(entity, serverAuraConfig) {
 	const maxBaseLevelDoram = typeof serverCfg.doramLv === "number" ? serverCfg.doramLv : ExternalSettings.getMaxLevel("BaseLevelDoram");
 	if (isThirdJob(job)) {
 		if (level !== maxBaseLevel3rd) return null;
+		const [firstKey, firstFallback, secondKey, secondFallback] = maxBaseLevel3rd === 150 ? [
+			"Default150LvAura",
+			EffectConst_default.EF_LEVEL150,
+			"Default150LvAura_sub",
+			EffectConst_default.EF_LEVEL150_SUB
+		] : [
+			"Default185LvAura",
+			EffectConst_default.EF_LEVEL185,
+			"Default185LvAura_sub",
+			EffectConst_default.EF_LEVEL185_SUB
+		];
 		return {
-			first: positiveOr(ExternalSettings.getMaxLevelAura("Default185LvAura"), EffectConst_default.EF_LEVEL185),
-			second: positiveOr(ExternalSettings.getMaxLevelAura("Default185LvAura_sub"), EffectConst_default.EF_LEVEL185_SUB)
+			first: positiveOr(ExternalSettings.getMaxLevelAura(firstKey), firstFallback),
+			second: positiveOr(ExternalSettings.getMaxLevelAura(secondKey), secondFallback)
 		};
 	}
 	if (isFourthJob(job)) {

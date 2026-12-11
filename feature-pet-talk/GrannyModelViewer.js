@@ -327310,6 +327310,9 @@ function loadPetEvolution(filename, callback, onEnd) {
 }
 function createPetDatabase(DB) {
 	return class PetDatabase {
+		/**
+		* @see docs/reference/pet/talk-wire-format.md
+		*/
 		static getPetTalk(data) {
 			const value = Math.floor(data / 10);
 			const hungryState = value % 10;
@@ -327378,6 +327381,9 @@ function createPetDatabase(DB) {
 			if (emotion !== void 0 && emotion !== -1) return emotion;
 			return false;
 		}
+		/**
+		* @see docs/reference/pet/talk-wire-format.md
+		*/
 		static getPetTalkNumber(job, act, hungry, sex = 0) {
 			return ((job * 10 + act) * 10 + hungry) * 10 + (sex ? 1 : 0);
 		}
@@ -349356,6 +349362,7 @@ function onPetInformationUpdate(pkt) {
 /**
 * Perform a pet action
 *
+* @see docs/reference/pet/talk-wire-format.md
 * @param {object} pkt - PACKET.ZC.PET_ACT
 */
 function onPetAction(pkt) {
@@ -349643,12 +349650,6 @@ function onParameterChange$1(pkt) {
 			if (SessionStorage_default.Entity.life.hp <= .25 * SessionStorage_default.Entity.life.hp_max) {
 				if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId) && (SessionStorage_default.pet.lastTalk || 0) + 5e3 < Date.now() && Math.random() * 100 < 50) {
 					sendPetAct(PetMessageConst_default.PM_DANGER);
-					SessionStorage_default.pet.lastTalk = Date.now();
-				}
-			}
-			if (SessionStorage_default.Entity.life.hp <= 1) {
-				if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId)) {
-					sendPetAct(PetMessageConst_default.PM_DEAD);
 					SessionStorage_default.pet.lastTalk = Date.now();
 				}
 			}
@@ -351437,7 +351438,13 @@ function onEntityVanish(pkt) {
 				if (entity.objecttype !== Entity.TYPE_PC) entity.aura.remove(EffectManager);
 				if (pkt.type === Entity.VT.DEAD) EntityManager.removeLife(pkt.GID);
 		}
-		if (pkt.GID === SessionStorage_default.Entity.GID && pkt.type === 1) Escape_default.showDeathMenu(haveSiegfriedItem());
+		if (SessionStorage_default.Entity && pkt.GID === SessionStorage_default.Entity.GID && pkt.type === Entity.VT.DEAD) {
+			Escape_default.showDeathMenu(haveSiegfriedItem());
+			if (SessionStorage_default.petId && EntityManager.get(SessionStorage_default.petId)) {
+				sendPetAct(PetMessageConst_default.PM_DEAD);
+				SessionStorage_default.pet.lastTalk = Date.now();
+			}
+		}
 		const deathDelay = pkt.type === Entity.VT.DEAD && entity.objecttype !== Entity.TYPE_PC && entity._deathSyncTick > Renderer.tick ? entity._deathSyncTick - Renderer.tick + C_DEATH_SYNC_OFFSET : 0;
 		EntityManager.removeGID(pkt.GID);
 		const playDeath = () => {

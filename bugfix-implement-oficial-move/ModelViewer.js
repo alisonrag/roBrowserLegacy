@@ -331512,8 +331512,8 @@ function nextPoint(walk, serverTime, out = _nextPointScratch) {
 	if (count < 2 || walk.ticks[0] === 0) {
 		out.index = -1;
 		out.nextTick = 0;
-		out.x = 0;
-		out.y = 0;
+		out.x = walk.lastPos[0];
+		out.y = walk.lastPos[1];
 		return out;
 	}
 	const path = walk.path;
@@ -331832,6 +331832,7 @@ function processDamageMessages() {
 * (matches CPlayer::OnProcess preMoveOn + CGameActor::ProcessState ST_MOVE & ST_DAMAGE).
 */
 function walkProcess() {
+	if (this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG || this.objecttype === this.constructor.TYPE_CART) return;
 	const now = Date.now();
 	const serverTime = SessionStorage_default.getServerTime(now);
 	const walk = this.walk;
@@ -331847,25 +331848,30 @@ function walkProcess() {
 		}
 	}
 	if (this.action === this.ACTION.HURT) {
-		const remaining = this.damageStartTick - now + 200;
-		const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
-		if (remaining > 0 && elapsed > 0) {
-			const ratio = Math.min(elapsed / remaining, 1);
-			pos[0] += (this.damageDestX - pos[0]) * ratio;
-			pos[1] += (this.damageDestY - pos[1]) * ratio;
-			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+		const hasDest = typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY);
+		if (hasDest) {
+			const remaining = this.damageStartTick - now + 200;
+			const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
+			if (remaining > 0 && elapsed > 0) {
+				const ratio = Math.min(elapsed / remaining, 1);
+				pos[0] += (this.damageDestX - pos[0]) * ratio;
+				pos[1] += (this.damageDestY - pos[1]) * ratio;
+				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			}
 		}
 		if (!this.animation.play) {
-			pos[0] = this.damageDestX;
-			pos[1] = this.damageDestY;
-			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			if (hasDest) {
+				pos[0] = this.damageDestX;
+				pos[1] = this.damageDestY;
+				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			}
 			this.setState(this.ACTION.IDLE, true);
 		}
 		this.lastProcessStateTime = now;
 		walk.lastServerTime = serverTime;
 		return;
 	}
-	if (this.action === this.ACTION.WALK && walk.count >= 2) {
+	if (this.action === this.ACTION.WALK && walk.count >= 2 && walk.ticks[0] !== 0) {
 		const oldX = pos[0];
 		const oldY = pos[1];
 		const pt = nextPoint(walk, serverTime);
@@ -332884,7 +332890,7 @@ function Animation() {
 function isSpecialState(entity, action) {
 	const A = entity.ACTION;
 	if (action === -1 || action === void 0) return false;
-	return action === A.ATTACK || action === A.ATTACK1 || action === A.ATTACK2 || action === A.ATTACK3 || action === A.PICKUP || action === A.SIT || action === A.SKILL || action === A.SPECIAL || action === A.PERF1 || action === A.PERF2 || action === A.PERF3;
+	return action === A.ATTACK || action === A.ATTACK1 || action === A.ATTACK2 || action === A.ATTACK3 || action === A.PICKUP || action === A.SIT || action === A.SPECIAL || action === A.PERF1 || action === A.PERF2 || action === A.PERF3;
 }
 /**
 * Flush any deferred (pre-engaged) move request when leaving a special state
@@ -332974,10 +332980,16 @@ function setState(state, resetPosition = true, option = null) {
 		}
 		flushPreengageMove(this, prevAction);
 	}
-	if (prevAction === this.ACTION.HURT && resetPosition && typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY)) {
-		this.position[0] = this.damageDestX;
-		this.position[1] = this.damageDestY;
-		this.position[2] = Altitude.getCellHeight(this.damageDestX, this.damageDestY);
+	if (prevAction === this.ACTION.HURT) {
+		if (resetPosition && typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY)) {
+			this.position[0] = this.damageDestX;
+			this.position[1] = this.damageDestY;
+			this.position[2] = Altitude.getCellHeight(this.damageDestX, this.damageDestY);
+		}
+		if (state !== this.ACTION.HURT) {
+			this.damageDestX = null;
+			this.damageDestY = null;
+		}
 	}
 	switch (state) {
 		case this.ACTION.WALK:
@@ -333006,6 +333018,10 @@ function setState(state, resetPosition = true, option = null) {
 			break;
 		case this.ACTION.HURT:
 			if (typeof this.registerPos === "function") this.registerPos();
+			if (typeof this.damageDestX !== "number" || typeof this.damageDestY !== "number") {
+				this.damageDestX = this.position[0];
+				this.damageDestY = this.position[1];
+			}
 			this.damageStartTick = Date.now();
 			this.setAction({
 				action: this.ACTION.HURT,
@@ -333068,8 +333084,8 @@ function Init$9() {
 	this.preengageX = -1;
 	this.preengageY = -1;
 	this.onPreengageMove = null;
-	this.damageDestX = 0;
-	this.damageDestY = 0;
+	this.damageDestX = null;
+	this.damageDestY = null;
 	this.damageStartTick = 0;
 	const Entity = this.constructor;
 	switch (this.objecttype) {
@@ -335459,18 +335475,20 @@ function calcAnimation(entity, act, type, tick, baseDelay) {
 		anim %= animSize;
 		return anim;
 	}
-	anim = Math.min(tick / delay | 0, animCount ? animCount - 1 : 0);
-	anim %= animCount;
-	anim += animCount * headDir;
+	const safeCount = Math.max(animCount, 1);
+	const step = Math.floor(Math.max(0, tick) / delay);
+	anim = Math.min(step, safeCount - 1);
+	anim %= safeCount;
+	anim += safeCount * headDir;
 	anim += animation.frame;
 	anim %= animSize;
-	const lastFrame = animation.frame + animCount - 1;
-	if (type === "body" && (tick / delay | 0) >= animCount - 1) {
+	const lastFrame = animation.frame + safeCount - 1;
+	if (type === "body" && step >= safeCount - 1) {
 		animation.frame = anim = Math.min(lastFrame, animSize - 1);
 		animation.play = false;
 		if (animation.next) entity.setAction(animation.next);
 	}
-	return Math.min(anim, animSize - 1);
+	return Math.max(0, Math.min(anim, animSize - 1));
 }
 /**
 * Render ROSprite Render
@@ -335787,10 +335805,15 @@ var init_EntityRender = __esmMin((() => {
 			const act = Client.loadFile(files.act);
 			if (!spr || !act) return;
 			const pal = files.pal && Client.loadFile(files.pal) || spr;
-			const action = act.actions[(entity.action * 8 + (Camera.direction + entity.direction + 8) % 8) % act.actions.length];
+			const safeAction = entity.action < 0 ? entity.ACTION.IDLE : entity.action;
+			const safeDir = Number.isFinite(entity.direction) ? entity.direction : 0;
+			const actionIdx = (safeAction * 8 + ((Camera.direction + safeDir) % 8 + 8) % 8) % act.actions.length;
+			const action = act.actions[actionIdx];
+			if (!action || !action.animations || !action.animations.length) return;
 			const baseDelay = act.actions[0] ? act.actions[0].delay : 0;
-			const animation_id = calcAnimation(entity, action, type, Date.now() - entity.animation.tick, baseDelay);
+			const animation_id = calcAnimation(entity, action, type, Math.max(0, Date.now() - entity.animation.tick), baseDelay);
 			const animation = action.animations[animation_id];
+			if (!animation) return;
 			const layers = animation.layers;
 			if (animation.sound > -1) entity.sound.play(act.sounds[animation.sound], entity.action, animation_id);
 			_position[0] = 0;
@@ -354399,8 +354422,10 @@ function onEntityCastSkill(pkt) {
 			next
 		});
 	}
-	SessionStorage_default.Entity.isCastingSkill = true;
-	SessionStorage_default.Entity.lastSKID = pkt.SKID;
+	if (srcEntity === SessionStorage_default.Entity) {
+		SessionStorage_default.Entity.isCastingSkill = true;
+		SessionStorage_default.Entity.lastSKID = pkt.SKID;
+	}
 	if (pkt.SKID == SkillConst_default.KN_AUTOCOUNTER) {
 		srcEntity.cast.set(1e3);
 		if (srcEntity === SessionStorage_default.Entity) SessionStorage_default.underAutoCounter = true;
@@ -354494,6 +354519,9 @@ function onEntityCastCancel(pkt) {
 	const entity = EntityManager.get(pkt.AID);
 	if (entity) {
 		entity.cast.clean();
+		entity.isCastingSkill = false;
+		entity.isMotionFreezed = false;
+		if (entity.action === entity.ACTION.SKILL && !entity.animation.play) entity.setState(entity.ACTION.IDLE, false);
 		EffectManager.remove(null, entity.GID, [
 			12,
 			1709,
@@ -358605,7 +358633,14 @@ function onSkillToGround(pkt) {
 * @param {object} pkt - PACKET.ZC.ACK_TOUSESKILL
 */
 function onSkillResult(pkt) {
+	if (SessionStorage_default.Entity) SessionStorage_default.Entity.isMotionFreezed = false;
 	if (pkt.result) return;
+	if (SessionStorage_default.Entity) {
+		SessionStorage_default.Entity.isCastingSkill = false;
+		if (SessionStorage_default.Entity.cast) SessionStorage_default.Entity.cast.clean();
+		EffectManager.removeCastLoops(SessionStorage_default.Entity.GID);
+		if (SessionStorage_default.Entity.action === SessionStorage_default.Entity.ACTION.SKILL && !SessionStorage_default.Entity.animation.play) SessionStorage_default.Entity.setState(SessionStorage_default.Entity.ACTION.IDLE, false);
+	}
 	let error = 0;
 	if (pkt.NUM) switch (pkt.SKID) {
 		default:

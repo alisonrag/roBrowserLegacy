@@ -264603,11 +264603,66 @@ function clearPlayerMoveAction() {
 	if (!isCompanionMoveAction(SessionStorage_default.moveAction)) clearMoveAction();
 }
 /**
+* Queue a post-walk skill action on a specific companion (homunculus/mercenary) entity,
+* isolated from the player's `Session.moveAction` so player walks/steering never clear
+* or prematurely dispatch companion casts.
+*
+* @param {object|null} entity Companion entity
+* @param {number} gid Companion GID
+* @param {number} destX Target walk cell X
+* @param {number} destY Target walk cell Y
+* @param {object} actionPkt Skill packet to send once the companion arrives
+*/
+function setCompanionMoveAction(entity, gid, destX, destY, actionPkt) {
+	if (!actionPkt || typeof gid !== "number" || gid <= 0) return;
+	const entry = {
+		pkt: actionPkt,
+		destX: destX | 0,
+		destY: destY | 0
+	};
+	_companionMoveActions.set(gid, entry);
+	if (entity) entity.onWalkEnd = function onCompanionWalkEnd() {
+		const pending = _companionMoveActions.get(gid);
+		if (!pending) return;
+		if (entity.ACTION && entity.action === entity.ACTION.DIE) {
+			_companionMoveActions.delete(gid);
+			return;
+		}
+		const curX = Math.round(entity.position[0]);
+		const curY = Math.round(entity.position[1]);
+		if (!(curX === pending.destX && curY === pending.destY || entity.walk && entity.walk.destCellX === pending.destX && entity.walk.destCellY === pending.destY)) return;
+		Events.setTimeout(() => {
+			if (_companionMoveActions.get(gid) === pending) {
+				_companionMoveActions.delete(gid);
+				Network.sendPacket(pending.pkt);
+			}
+		}, 50);
+	};
+}
+/**
+* Clear a pending post-walk skill action for a specific companion GID.
+*
+* @param {number} gid
+*/
+function clearCompanionMoveAction(gid) {
+	_companionMoveActions.delete(gid);
+}
+/**
+* Get the pending post-walk skill action entry for a specific companion GID.
+*
+* @param {number} gid
+* @returns {object|null}
+*/
+function getCompanionMoveAction(gid) {
+	return _companionMoveActions.get(gid) || null;
+}
+/**
 * Reset tracked move/action state on map change.
 */
 function resetMoveState() {
 	_lastRequestedDestX = -1;
 	_lastRequestedDestY = -1;
+	_companionMoveActions.clear();
 	clearMoveAction();
 }
 /**
@@ -264668,7 +264723,7 @@ function requestMoveWithAction(x, y, actionPkt, now = Date.now()) {
 * @returns {boolean}
 */
 function isMoveActionReady(player) {
-	if (!SessionStorage_default.moveAction) return false;
+	if (!SessionStorage_default.moveAction || isCompanionMoveAction(SessionStorage_default.moveAction)) return false;
 	if (_moveActionRef !== SessionStorage_default.moveAction || _moveActionDestX < 0 || _moveActionDestY < 0) return true;
 	if (!player || !player.position) return false;
 	const curX = Math.round(player.position[0]);
@@ -264741,9 +264796,10 @@ function requestMove(x, y, now = Date.now()) {
 	player.preengageY = -1;
 	return requestMovePrimitive(x, y, now);
 }
-var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, PENDING_MOVE_ACTION_GRACE_MS, MOVE_ACTION_ARRIVED_GRACE_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionRef, _moveActionDestX, _moveActionDestY, _moveActionTick, _moveActionArrivedTick, MovementController_default;
+var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, PENDING_MOVE_ACTION_GRACE_MS, MOVE_ACTION_ARRIVED_GRACE_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionRef, _moveActionDestX, _moveActionDestY, _moveActionTick, _moveActionArrivedTick, _companionMoveActions, MovementController_default;
 var init_MovementController = __esmMin((() => {
 	init_SessionStorage();
+	init_Events();
 	init_NetworkManager();
 	init_PacketStructure();
 	init_PacketVerManager();
@@ -264776,6 +264832,7 @@ var init_MovementController = __esmMin((() => {
 	_moveActionDestY = -1;
 	_moveActionTick = 0;
 	_moveActionArrivedTick = 0;
+	_companionMoveActions = /* @__PURE__ */ new Map();
 	MovementController_default = {
 		MOVE_THROTTLE_MS,
 		HOLD_MOVE_INTERVAL_MS,
@@ -264794,6 +264851,9 @@ var init_MovementController = __esmMin((() => {
 		isCompanionMoveAction,
 		clearMoveAction,
 		clearPlayerMoveAction,
+		setCompanionMoveAction,
+		clearCompanionMoveAction,
+		getCompanionMoveAction,
 		resetMoveState,
 		isMoveActionReady,
 		hasPendingMoveAction,
@@ -359221,22 +359281,17 @@ function onIncreaseSkill(SKID) {
 	Network.sendPacket(pkt);
 }
 /**
-* Clear a pending moveAction only when it belongs to the same caster.
+* Clear a pending moveAction only for the matching caster.
 * Player casts clear the player's queued approach; companion casts only clear
-* a pending action belonging to that same companion without cancelling the player's walk action.
+* that companion's own queued skill without affecting the player's walk action.
 *
 * @param {boolean} isHomun
 * @param {boolean} isMerc
 */
 function clearPendingMoveActionForCaster(isHomun, isMerc) {
-	if (!isHomun && !isMerc) {
-		MovementController_default.clearPlayerMoveAction();
-		return;
-	}
-	const pending = SessionStorage_default.moveAction;
-	if (!pending || typeof pending.SKID !== "number") return;
-	if (isHomun && pending.SKID >= SkillConst_default.HOMUN_BEGIN && pending.SKID <= SkillConst_default.HOMUN_LAST) MovementController_default.clearMoveAction();
-	else if (isMerc && pending.SKID >= SkillConst_default.MERCENARY_BEGIN && pending.SKID <= SkillConst_default.MERCENARY_LAST) MovementController_default.clearMoveAction();
+	if (isHomun) MovementController_default.clearCompanionMoveAction(SessionStorage_default.homunId);
+	else if (isMerc) MovementController_default.clearCompanionMoveAction(SessionStorage_default.mercId);
+	else MovementController_default.clearPlayerMoveAction();
 }
 /**
 * Cast a skill on someone
@@ -359276,23 +359331,23 @@ function onUseSkill(id, level, targetID) {
 		Network.sendPacket(pkt);
 		return;
 	}
+	const destX = out[(count - 1) * 2 + 0];
+	const destY = out[(count - 1) * 2 + 1];
 	if (isHomun) {
-		MovementController_default.clearMoveAction();
-		SessionStorage_default.moveAction = pkt;
+		MovementController_default.setCompanionMoveAction(entity, SessionStorage_default.homunId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.homunId;
-		pkt.dest[0] = out[(count - 1) * 2 + 0];
-		pkt.dest[1] = out[(count - 1) * 2 + 1];
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
 		Network.sendPacket(pkt);
 	} else if (isMerc) {
-		MovementController_default.clearMoveAction();
-		SessionStorage_default.moveAction = pkt;
+		MovementController_default.setCompanionMoveAction(entity, SessionStorage_default.mercId, destX, destY, pkt);
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.mercId;
-		pkt.dest[0] = out[(count - 1) * 2 + 0];
-		pkt.dest[1] = out[(count - 1) * 2 + 1];
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
 		Network.sendPacket(pkt);
-	} else MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
+	} else MovementController_default.requestMoveWithAction(destX, destY, pkt);
 }
 function onSpiritSphere(pkt) {
 	EffectManager.remove(null, pkt.AID, [
@@ -359508,23 +359563,23 @@ var init_Skill = __esmMin((() => {
 			Network.sendPacket(pkt);
 			return;
 		}
+		const destX = out[(count - 1) * 2 + 0];
+		const destY = out[(count - 1) * 2 + 1];
 		if (isHomun) {
-			MovementController_default.clearMoveAction();
-			SessionStorage_default.moveAction = pkt;
+			MovementController_default.setCompanionMoveAction(entity, SessionStorage_default.homunId, destX, destY, pkt);
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.homunId;
-			pkt.dest[0] = out[(count - 1) * 2 + 0];
-			pkt.dest[1] = out[(count - 1) * 2 + 1];
+			pkt.dest[0] = destX;
+			pkt.dest[1] = destY;
 			Network.sendPacket(pkt);
 		} else if (isMerc) {
-			MovementController_default.clearMoveAction();
-			SessionStorage_default.moveAction = pkt;
+			MovementController_default.setCompanionMoveAction(entity, SessionStorage_default.mercId, destX, destY, pkt);
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.mercId;
-			pkt.dest[0] = out[(count - 1) * 2 + 0];
-			pkt.dest[1] = out[(count - 1) * 2 + 1];
+			pkt.dest[0] = destX;
+			pkt.dest[1] = destY;
 			Network.sendPacket(pkt);
-		} else MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
+		} else MovementController_default.requestMoveWithAction(destX, destY, pkt);
 	};
 }));
 // src/Engine/MapEngine/ChatRoom.js

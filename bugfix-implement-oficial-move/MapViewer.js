@@ -331571,7 +331571,7 @@ function isBlockingActor(entity) {
 	const Ctor = entity.constructor;
 	const type = entity.objecttype;
 	if (typeof type !== "number" || type < 0) return false;
-	if (Ctor.TYPE_ITEM !== void 0 && type === Ctor.TYPE_ITEM || Ctor.TYPE_ITEM2 !== void 0 && type === Ctor.TYPE_ITEM2 || Ctor.TYPE_SKILL !== void 0 && type === Ctor.TYPE_SKILL || Ctor.TYPE_CHAT !== void 0 && type === Ctor.TYPE_CHAT || Ctor.TYPE_PET !== void 0 && type === Ctor.TYPE_PET) return false;
+	if (Ctor.TYPE_ITEM !== void 0 && type === Ctor.TYPE_ITEM || Ctor.TYPE_ITEM2 !== void 0 && type === Ctor.TYPE_ITEM2 || Ctor.TYPE_SKILL !== void 0 && type === Ctor.TYPE_SKILL || Ctor.TYPE_CHAT !== void 0 && type === Ctor.TYPE_CHAT || Ctor.TYPE_PET !== void 0 && type === Ctor.TYPE_PET || Ctor.TYPE_NPC2 !== void 0 && type === Ctor.TYPE_NPC2) return false;
 	if (entity._job === 45 || entity._job === 111 || entity._job === 139) return false;
 	return true;
 }

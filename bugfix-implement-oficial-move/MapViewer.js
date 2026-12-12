@@ -264632,7 +264632,7 @@ function setCompanionMoveAction(entity, gid, destX, destY, actionPkt) {
 		const curY = Math.round(entity.position[1]);
 		if (!(curX === pending.destX && curY === pending.destY || entity.walk && entity.walk.destCellX === pending.destX && entity.walk.destCellY === pending.destY)) return;
 		Events.setTimeout(() => {
-			if (_companionMoveActions.get(gid) === pending) {
+			if (_companionMoveActions.get(gid) === pending && entity.GID === gid && (!entity.ACTION || entity.action !== entity.ACTION.DIE)) {
 				_companionMoveActions.delete(gid);
 				Network.sendPacket(pending.pkt);
 			}
@@ -338372,7 +338372,11 @@ function setCulled(entity, culled) {
 */
 function cull() {
 	const culling = getCulling();
-	for (let i = 0, count = _list.length; i < count; ++i) setCulled(_list[i], isCulled(culling, _list[i]));
+	for (let i = 0, count = _list.length; i < count; ++i) {
+		const entity = _list[i];
+		setCulled(entity, isCulled(culling, entity));
+		if (entity.culled && entity.GID > 0 && (entity.GID === SessionStorage_default.homunId || entity.GID === SessionStorage_default.mercId) && typeof entity.walkProcess === "function") entity.walkProcess();
+	}
 }
 /**
 * Render all entities (picking or not)
@@ -353943,6 +353947,7 @@ function onEntityVanish(pkt) {
 		}
 		const deathDelay = pkt.type === Entity.VT.DEAD && entity.objecttype !== Entity.TYPE_PC && entity._deathSyncTick > Renderer.tick ? entity._deathSyncTick - Renderer.tick + C_DEATH_SYNC_OFFSET : 0;
 		EntityManager.removeGID(pkt.GID);
+		MovementController_default.clearCompanionMoveAction(pkt.GID);
 		const playDeath = () => {
 			entity.remove(pkt.type);
 		};
@@ -355647,6 +355652,7 @@ var init_Entity = __esmMin((() => {
 	init_SoundManager();
 	init_Events();
 	init_Guild();
+	init_MovementController();
 	init_SessionStorage();
 	init_NetworkManager();
 	init_PacketVerManager();

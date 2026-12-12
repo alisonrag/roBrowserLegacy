@@ -264071,7 +264071,13 @@ function queueDamage(msg) {
 */
 function processDamageMessages() {
 	const queue = this.damageQueue;
-	if (!queue || queue.length === 0) return;
+	if (!queue || queue.length === 0) {
+		if (this.willBeDead) {
+			this.willBeDead = false;
+			if (typeof this.remove === "function") this.remove(this.constructor.VT.DEAD);
+		}
+		return;
+	}
 	const now = Date.now();
 	for (let i = 0; i < queue.length;) {
 		const msg = queue[i];
@@ -333631,6 +333637,7 @@ function getCachedBodyAction(actionOverride) {
 */
 function getActiveRenderSpeed(actionOverride) {
 	const anim = this.animation;
+	if (anim && typeof anim.speed === "number" && anim.speed > 0) return anim.speed / ACT_TICK_MS$2;
 	if (anim && typeof anim.overrideSpeed === "number" && anim.overrideSpeed > 0) return anim.overrideSpeed;
 	const cached = getCachedBodyAction.call(this, actionOverride);
 	return (cached ? getRawActionSpeed$1(cached.action) : 4) * (anim && typeof anim.speedScale === "number" && anim.speedScale > 0 ? anim.speedScale : 1);
@@ -338933,10 +338940,24 @@ function setCulled(entity, culled) {
 */
 function cull() {
 	const culling = getCulling();
+	let culledToProcess = null;
 	for (let i = 0, count = _list.length; i < count; ++i) {
 		const entity = _list[i];
 		setCulled(entity, isCulled(culling, entity));
-		if (entity.culled && entity.GID > 0 && (entity.GID === SessionStorage_default.homunId || entity.GID === SessionStorage_default.mercId) && typeof entity.walkProcess === "function") entity.walkProcess();
+		if (entity.culled) {
+			const isPlayerCompanion = entity.GID > 0 && (entity.GID === SessionStorage_default.homunId || entity.GID === SessionStorage_default.mercId);
+			const hasPendingDamage = entity.willBeDead || entity.damageQueue && entity.damageQueue.length > 0;
+			const isHurt = entity.action === entity.ACTION.HURT;
+			if (isPlayerCompanion || hasPendingDamage || isHurt) {
+				if (!culledToProcess) culledToProcess = [];
+				culledToProcess.push(entity);
+			}
+		}
+	}
+	if (culledToProcess) for (let i = 0, count = culledToProcess.length; i < count; ++i) {
+		const entity = culledToProcess[i];
+		if ((entity.willBeDead || entity.damageQueue && entity.damageQueue.length > 0) && typeof entity.processDamageMessages === "function") entity.processDamageMessages();
+		if ((entity.GID > 0 && (entity.GID === SessionStorage_default.homunId || entity.GID === SessionStorage_default.mercId) || entity.action === entity.ACTION.HURT) && typeof entity.walkProcess === "function") entity.walkProcess();
 	}
 }
 /**
@@ -354713,6 +354734,7 @@ function onEntityAction(pkt) {
 			DB.getWeaponSound(srcWeaponLeft);
 			const isPC = srcEntity.objecttype === Entity.TYPE_PC;
 			const isSecondary = isPC ? DB.isSecondaryAttackMode(srcEntity._job, srcEntity._sex, srcEntity.weapon) : false;
+			let startedAttackAction = false;
 			if (pkt.targetGID !== srcEntity.GID && srcEntity.action !== srcEntity.ACTION.DIE) {
 				if (typeof srcEntity.setModifyFactorOfMotionSpeed === "function") srcEntity.setModifyFactorOfMotionSpeed(rawAttackMT);
 				const standNextAction = isPC && srcEntity.ACTION.READYFIGHT !== -1 ? srcEntity.ACTION.READYFIGHT : srcEntity.ACTION.IDLE;
@@ -354731,11 +354753,14 @@ function onEntityAction(pkt) {
 						next: false
 					}
 				});
+				startedAttackAction = true;
 			}
 			const renderSpeed = typeof srcEntity.getActiveRenderSpeed === "function" ? srcEntity.getActiveRenderSpeed() : Math.min(rawAttackMT, AVG_ATTACK_SPEED) / AVG_ATTACK_SPEED;
 			let hitDelayMs = rawAttackMT;
 			if (isPC) {
-				const attackMotion = DB.getPCAttackMotion(srcEntity._job, srcEntity._sex, srcEntity.weapon, isSecondary);
+				let attackMotion = DB.getPCAttackMotion(srcEntity._job, srcEntity._sex, srcEntity.weapon, isSecondary);
+				const sliceLength = srcEntity.animation && typeof srcEntity.animation.length === "number" && srcEntity.animation.length > 0 ? srcEntity.animation.length : 0;
+				if (sliceLength > 0) attackMotion = Math.min(attackMotion, Math.max(sliceLength - 1, 0));
 				hitDelayMs = Math.floor(attackMotion * renderSpeed * ACT_TICK_MS);
 				if (DB.isBow(DB.getWeaponType(srcEntity.weapon, true))) {
 					const bow = bowAttackTiming(attackMotion, renderSpeed);
@@ -354752,7 +354777,8 @@ function onEntityAction(pkt) {
 					}
 				}
 			} else {
-				const mobAttackMotion = typeof srcEntity.getAttackMotionFrame === "function" ? srcEntity.getAttackMotionFrame() : -1;
+				const A = srcEntity.ACTION;
+				const mobAttackMotion = startedAttackAction && srcEntity.action !== -1 && (srcEntity.action === A.ATTACK || srcEntity.action === A.ATTACK1 || srcEntity.action === A.ATTACK2 || srcEntity.action === A.ATTACK3) && typeof srcEntity.getAttackMotionFrame === "function" ? srcEntity.getAttackMotionFrame() : -1;
 				if (mobAttackMotion >= 0) hitDelayMs = Math.floor(mobAttackMotion * renderSpeed * ACT_TICK_MS) + getMonsterAttackDelayBonus(srcEntity.job, false);
 				else hitDelayMs = Math.min(rawAttackMT, AVG_ATTACK_SPEED) + getMonsterAttackDelayBonus(srcEntity.job, false);
 				if (dstEntity && srcEntity.job in AE.PROJECTILE) {
@@ -355254,6 +355280,7 @@ function onEntityUseSkillToAttack(pkt) {
 		if (dstEntity && dstEntity !== srcEntity) srcEntity.faceTo(dstEntity.position[0], dstEntity.position[1]);
 		else if (typeof pkt.xPos === "number" && typeof pkt.yPos === "number" && (pkt.xPos || pkt.yPos)) srcEntity.faceTo(pkt.xPos, pkt.yPos);
 		const isSplashStartMark = pkt.action === SkillAction$1.SPLASH && (pkt.SKID === SkillConst_default.SC_STARTMARK || pkt.SKID === SkillConst_default.NPC_FATALMENACE);
+		let startedSkillAction = false;
 		if (srcEntity.action !== srcEntity.ACTION.DIE && srcEntity.action !== srcEntity.ACTION.SIT) {
 			let actionOption = null;
 			if (pkt.SKID in SkillAction) {
@@ -355267,6 +355294,7 @@ function onEntityUseSkillToAttack(pkt) {
 					if (typeof srcEntity.setModifyFactorOfMotionSpeed === "function") srcEntity.setModifyFactorOfMotionSpeed(rawAttackMT);
 				}
 				srcEntity.setAction(actionOption);
+				startedSkillAction = true;
 			}
 			if (isSplashStartMark && typeof srcEntity.setAnimationSpeed === "function") srcEntity.setAnimationSpeed(rawAttackMT / AVG_ATTACK_SPEED * 4);
 			maybeTriggerPetHuntingTalk(srcEntity);
@@ -355274,11 +355302,16 @@ function onEntityUseSkillToAttack(pkt) {
 		const renderSpeed = typeof srcEntity.getActiveRenderSpeed === "function" ? srcEntity.getActiveRenderSpeed() : Math.min(rawAttackMT, AVG_ATTACK_SPEED) / AVG_ATTACK_SPEED;
 		if (srcEntity.objecttype === Entity.TYPE_PC) {
 			const isAttackPose = srcEntity.action === srcEntity.ACTION.ATTACK || srcEntity.action === srcEntity.ACTION.ATTACK1 || srcEntity.action === srcEntity.ACTION.ATTACK2 || srcEntity.action === srcEntity.ACTION.ATTACK3;
-			const attackMotion = isAttackPose ? DB.getPCAttackMotion(srcEntity._job, srcEntity._sex, srcEntity.weapon, DB.isSecondaryAttackMode(srcEntity._job, srcEntity._sex, srcEntity.weapon)) : 6;
+			let attackMotion = isAttackPose ? DB.getPCAttackMotion(srcEntity._job, srcEntity._sex, srcEntity.weapon, DB.isSecondaryAttackMode(srcEntity._job, srcEntity._sex, srcEntity.weapon)) : 6;
+			if (isAttackPose) {
+				const sliceLength = srcEntity.animation && typeof srcEntity.animation.length === "number" && srcEntity.animation.length > 0 ? srcEntity.animation.length : 0;
+				if (sliceLength > 0) attackMotion = Math.min(attackMotion, Math.max(sliceLength - 1, 0));
+			}
 			if (isAttackPose && DB.isBow(DB.getWeaponType(srcEntity.weapon, true))) pkt.attackMT = Math.floor(bowAttackTiming(attackMotion, renderSpeed).hitMs);
 			else pkt.attackMT = Math.floor(attackMotion * renderSpeed * ACT_TICK_MS);
 		} else {
-			const mobMotion = typeof srcEntity.getAttackMotionFrame === "function" ? srcEntity.getAttackMotionFrame() : -1;
+			const A = srcEntity.ACTION;
+			const mobMotion = startedSkillAction && srcEntity.action !== -1 && (srcEntity.action === A.ATTACK || srcEntity.action === A.ATTACK1 || srcEntity.action === A.ATTACK2 || srcEntity.action === A.ATTACK3 || srcEntity.action === A.SKILL) && typeof srcEntity.getAttackMotionFrame === "function" ? srcEntity.getAttackMotionFrame() : -1;
 			pkt.attackMT = mobMotion >= 0 ? Math.floor(mobMotion * renderSpeed * ACT_TICK_MS) + getMonsterAttackDelayBonus(srcEntity.job, true) : rawAttackMT + getMonsterAttackDelayBonus(srcEntity.job, true);
 		}
 		if (srcEntity.falcon && dstEntity) {

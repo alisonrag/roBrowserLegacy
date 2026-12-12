@@ -263485,6 +263485,1214 @@ var init_JoystickShortcutMapper = __esmMin((() => {
 		}
 	};
 }));
+// src/Renderer/Entity/EntityWalk.js
+/**
+* Convert world cell-center float coordinate (where integer `c` is the center of cell `c`)
+* into `(col, row, subX, subY)` with `subX, subY` in `[0..15]` (8 = cell center).
+* Matches CGameMode::WorldSubcell.
+*
+* @param {number} x
+* @param {number} y
+* @param {object} [out]
+* @returns {{col: number, row: number, subX: number, subY: number}}
+*/
+function worldToSubcell(x, y, out = _subcellScratch) {
+	const gx = x + .5;
+	const gy = y + .5;
+	const col = Math.floor(gx);
+	const row = Math.floor(gy);
+	const subX = Math.max(0, Math.min(15, Math.floor((gx - col) * 16)));
+	const subY = Math.max(0, Math.min(15, Math.floor((gy - row) * 16)));
+	out.col = col;
+	out.row = row;
+	out.subX = subX;
+	out.subY = subY;
+	return out;
+}
+/**
+* Convert a server `(cell, subcell)` pair (`subcell` in `0..15`, `8` = cell center)
+* into roBrowser float cell coordinates.
+*
+* @param {number} cell
+* @param {number} [sub=8]
+* @returns {number}
+*/
+function subcellToCoord(cell, sub = 8) {
+	return cell + ((typeof sub === "number" ? sub : 8) - 8) * .0625;
+}
+/**
+* Build per-waypoint arrival timestamps on `walk.ticks`
+* (matches CPathFinder::BuildMovementRoute in MovementRoute.cpp).
+*
+* @param {WalkStructure} walk
+* @param {number} count Number of waypoints (path pairs)
+* @param {number} routeStartTick Server timestamp in ms
+* @param {number} startX Fractional start X
+* @param {number} startY Fractional start Y
+* @param {number} speed Step duration in ms per straight cell
+*/
+function buildMovementRoute(walk, count, routeStartTick, startX, startY, speed) {
+	walk.startX = startX;
+	walk.startY = startY;
+	walk.count = count;
+	walk.total = count * 2;
+	walk.index = 2;
+	if (count <= 0) return;
+	const start = routeStartTick >>> 0;
+	walk.ticks[0] = start;
+	if (count > 1) {
+		const path = walk.path;
+		const dx0 = path[2] - startX;
+		const dy0 = path[3] - startY;
+		const initDuration = Math.floor(Math.hypot(dx0, dy0) * speed);
+		walk.ticks[1] = start + initDuration >>> 0;
+		const diagDuration = Math.floor(speed * DIAGONAL_FACTOR);
+		for (let i = 1; i < count - 1; ++i) {
+			const isDiag = path[(i + 1) * 2] !== path[i * 2] && path[(i + 1) * 2 + 1] !== path[i * 2 + 1];
+			walk.ticks[i + 1] = walk.ticks[i] + (isDiag ? diagDuration : speed) >>> 0;
+		}
+	}
+}
+/**
+* Find the active target waypoint for `serverTime`
+* (matches MovementRouteInterpolation::NextPoint in MovementRoute.cpp).
+*
+* @param {WalkStructure} walk
+* @param {number} serverTime
+* @param {object} [out]
+* @returns {{index: number, nextTick: number, x: number, y: number}}
+*/
+function nextPoint(walk, serverTime, out = _nextPointScratch) {
+	const count = walk.count;
+	if (count < 2 || walk.ticks[0] === 0) {
+		out.index = -1;
+		out.nextTick = 0;
+		out.x = walk.lastPos[0];
+		out.y = walk.lastPos[1];
+		return out;
+	}
+	const path = walk.path;
+	const ticks = walk.ticks;
+	if ((ticks[0] - serverTime | 0) > 0) {
+		out.index = 0;
+		out.nextTick = ticks[1];
+		out.x = path[2];
+		out.y = path[3];
+		return out;
+	}
+	const last = count - 1;
+	for (let i = 0; i < last; ++i) if ((serverTime - ticks[i] | 0) >= 0 && (ticks[i + 1] - serverTime | 0) > 0) {
+		out.index = i;
+		out.nextTick = ticks[i + 1];
+		out.x = path[(i + 1) * 2];
+		out.y = path[(i + 1) * 2 + 1];
+		return out;
+	}
+	out.index = -1;
+	out.nextTick = ticks[last];
+	out.x = path[last * 2];
+	out.y = path[last * 2 + 1];
+	return out;
+}
+/**
+* WalkStructure — pathfinding movement controller for entity walking
+*
+* @class WalkStructure
+*/
+function WalkStructure() {
+	this.speed = 150;
+	this.tick = 0;
+	this.prevTick = 0;
+	this.lastServerTime = 0;
+	this.dist = 0;
+	this.path = new Int16Array((PathFinding_default.MAX_WALKPATH + 1) * 2);
+	this.ticks = new Uint32Array(PathFinding_default.MAX_WALKPATH + 1);
+	this.pos = /* @__PURE__ */ new Float32Array(3);
+	this.lastPos = /* @__PURE__ */ new Float32Array(3);
+	this.startX = 0;
+	this.startY = 0;
+	this.pathStartCell = 0;
+	this.destCellX = -1;
+	this.destCellY = -1;
+	this.onEnd = null;
+	this.index = 0;
+	this.total = 0;
+	this.count = 0;
+}
+/**
+* Convert dx/dy offset to a floating-point direction in [0..8).
+* 0 = south, 2 = west, 4 = north, 6 = east.
+*/
+function offsetToFloatDir(dx, dy) {
+	if (dx === 0 && dy === 0) return 0;
+	let dir = (-Math.atan2(dy, dx) / (Math.PI / 4) + 6) % 8;
+	if (dir < 0) dir += 8;
+	return dir;
+}
+/**
+* Quantize floating-point direction to integer [0..7].
+*/
+function quantizeDir(floatDir) {
+	return Math.round(floatDir) % 8;
+}
+/**
+* Check whether this entity should reserve a cell in the stationary actor registry
+* (matches CGameActor::RegisterPos, CPlayer::RegisterPos no-op, and CNpc::RegisterPos exclusions).
+*
+* @param {object} entity
+* @returns {boolean}
+*/
+function isBlockingActor(entity) {
+	if (entity === SessionStorage_default.Entity || entity.GID === void 0 || entity.GID === null || entity.GID < 0) return false;
+	const Ctor = entity.constructor;
+	const type = entity.objecttype;
+	if (typeof type !== "number" || type < 0) return false;
+	if (Ctor.TYPE_ITEM !== void 0 && type === Ctor.TYPE_ITEM || Ctor.TYPE_ITEM2 !== void 0 && type === Ctor.TYPE_ITEM2 || Ctor.TYPE_SKILL !== void 0 && type === Ctor.TYPE_SKILL || Ctor.TYPE_CHAT !== void 0 && type === Ctor.TYPE_CHAT || Ctor.TYPE_PET !== void 0 && type === Ctor.TYPE_PET || Ctor.TYPE_NPC2 !== void 0 && type === Ctor.TYPE_NPC2) return false;
+	if (entity._job === 45 || entity._job === 111 || entity._job === 139) return false;
+	return true;
+}
+/**
+* Register this actor's current cell in the stationary actor registry
+* (matches CGameActor::RegisterPos; no-op for local player per CPlayer::RegisterPos).
+*/
+function registerPos$1() {
+	if (!isBlockingActor(this)) return;
+	const Manager = this.constructor && this.constructor.Manager;
+	if (!Manager || typeof Manager.registerPos !== "function") return;
+	const sub = worldToSubcell(this.position[0], this.position[1]);
+	Manager.registerPos(this.GID, sub.col, sub.row);
+}
+/**
+* Unregister this actor from the stationary actor registry
+* (matches CGameActor::UnRegisterPos; no-op for local player per CPlayer::UnRegisterPos).
+*/
+function unregisterPos$1() {
+	if (this === SessionStorage_default.Entity) return;
+	const Manager = this.constructor && this.constructor.Manager;
+	if (Manager && typeof Manager.unregisterPos === "function") Manager.unregisterPos(this.GID);
+}
+/**
+* Compute and store a movement route from `(startX, startY, subX, subY)` to `(destX, destY)`
+* (matches CGameActor::FindRoute in ActorMovementRoute.cpp).
+*
+* @param {number} startX
+* @param {number} startY
+* @param {number} subX
+* @param {number} subY
+* @param {number} destX
+* @param {number} destY
+* @param {number} [speed]
+* @param {number} [routeStartTick]
+* @param {number} [range=0]
+* @returns {boolean}
+*/
+function findRoute(startX, startY, subX, subY, destX, destY, speed, routeStartTick, range = 0) {
+	const sx = startX | 0;
+	const sy = startY | 0;
+	const dx = destX | 0;
+	const dy = destY | 0;
+	if (sx === dx && sy === dy) return false;
+	const moveSpeed = Math.max(1, (typeof speed === "number" && speed > 0 ? speed : this.walk.speed) | 0);
+	const path = this.walk.path;
+	const count = PathFinding_default.search(sx, sy, dx, dy, range || 0, path);
+	if (!count || count <= 1) return false;
+	const sCoordX = subcellToCoord(sx, subX);
+	const sCoordY = subcellToCoord(sy, subY);
+	const nowServer = SessionStorage_default.getServerTime();
+	let startTick = typeof routeStartTick === "number" && routeStartTick > 0 ? routeStartTick >>> 0 : nowServer >>> 0;
+	buildMovementRoute(this.walk, count, startTick, sCoordX, sCoordY, moveSpeed);
+	if ((this.walk.ticks[count - 1] - nowServer | 0) <= 0) {
+		const retrySpeed = Math.max(1, Math.floor(moveSpeed * 10 / 13));
+		startTick = nowServer >>> 0;
+		buildMovementRoute(this.walk, count, startTick, sCoordX, sCoordY, retrySpeed);
+	}
+	this.walk.tick = startTick;
+	this.walk.prevTick = Date.now();
+	this.walk.lastServerTime = nowServer;
+	this.walk.pathStartCell = 0;
+	this.walk.destCellX = dx;
+	this.walk.destCellY = dy;
+	this.walk.pos.set(this.position);
+	this.walk.lastPos.set(this.position);
+	return true;
+}
+/**
+* Start walking to a destination cell (AM_MOVE / AM_INITMOVEENTRY / AM_MOVEENTRY).
+*
+* @param {number} from_x
+* @param {number} from_y
+* @param {number} to_x
+* @param {number} to_y
+* @param {number} [range]
+* @param {number} [moveStartTime]
+* @param {number} [moveEndTime]
+* @param {boolean} [isFastMove=false]
+* @param {number} [fastSpeed]
+* @param {number} [subX=8]
+* @param {number} [subY=8]
+* @param {boolean} [isMoveEntryUpdate=false] True for existing-actor AM_MOVEENTRY (does not force ST_STAND on failure)
+*/
+function walkTo(from_x, from_y, to_x, to_y, range, moveStartTime, moveEndTime, isFastMove, fastSpeed, subX = 8, subY = 8, isMoveEntryUpdate = false) {
+	if (isFastMove) {
+		this.stopMove(to_x, to_y, fastSpeed || 15, false);
+		return;
+	}
+	const isLocalPlayer = this === SessionStorage_default.Entity;
+	if (isLocalPlayer) this.preMoveOn = false;
+	const curX = this.position[0];
+	const curY = this.position[1];
+	if (!isFinite(curX) || !isFinite(curY) || curX === 0 && curY === 0) {
+		this.position[0] = subcellToCoord(from_x | 0, subX);
+		this.position[1] = subcellToCoord(from_y | 0, subY);
+		this.position[2] = Altitude.getCellHeight(this.position[0], this.position[1]);
+	}
+	const hadRoute = this.walk && this.walk.count > 1;
+	const moveSpeed = this.walk.speed || 150;
+	let found = this.findRoute(from_x, from_y, subX, subY, to_x, to_y, moveSpeed, moveStartTime, range || 0);
+	if (!found && isLocalPlayer) {
+		const sub = worldToSubcell(this.position[0], this.position[1]);
+		found = this.findRoute(sub.col, sub.row, sub.subX, sub.subY, to_x, to_y, moveSpeed, moveStartTime, range || 0);
+	}
+	if (found) {
+		if (!hadRoute) this.walk.dist = 0;
+		this._knockbackDestX = null;
+		this._knockbackDestY = null;
+		this.isNeverAnimation = false;
+		this.isFastMoving = false;
+		this._fastMoveTrail = false;
+		this._preserveDirection = false;
+		this.setState(this.ACTION.WALK, true);
+		this.walk.pathStartCell = 0;
+		if (this.walk.count >= 2) {
+			const initDir = offsetToFloatDir(this.walk.path[2] - this.position[0], this.walk.path[3] - this.position[1]);
+			this.direction = quantizeDir(initDir);
+		}
+	} else if (!isLocalPlayer && !isMoveEntryUpdate) {
+		this.resetRoute();
+		this.setState(this.ACTION.IDLE, true);
+	}
+}
+/**
+* Stop actor movement (matches CGameActor::SendMsg(AM_STOPMOVE) in GameObject.cpp:2350-2401).
+* Handles both ID_ZC_STOPMOVE (isForce=false, customSpeed=0), ID_ZC_STOPMOVE_FORCE (isForce=true, customSpeed=0),
+* and ID_ZC_FASTMOVE (isForce=false, customSpeed=15).
+*
+* @param {number} x Target X cell
+* @param {number} y Target Y cell
+* @param {number} [customSpeed=0] 0 for standard stop (2ms/cell, 55ms if Asura), >0 for fast move (e.g. 15)
+* @param {boolean} [isForce=false] True for ID_ZC_STOPMOVE_FORCE (0x8cd): does not reset ST_DAMAGE position
+* @returns {boolean} True if a route was created
+*/
+function stopMove(x, y, customSpeed = 0, isForce = false) {
+	const tx = x | 0;
+	const ty = y | 0;
+	const routeStartTick = SessionStorage_default.getServerTime();
+	const sub = worldToSubcell(this.position[0], this.position[1]);
+	const speed = customSpeed === 0 ? this.isAsuraAttack ? 55 : 2 : customSpeed;
+	const resetPosition = !isForce;
+	if (this === SessionStorage_default.Entity) this.preMoveOn = false;
+	const found = this.findRoute(sub.col, sub.row, sub.subX, sub.subY, tx, ty, speed, routeStartTick);
+	this.walk.destCellX = tx;
+	this.walk.destCellY = ty;
+	if (found) {
+		this.unregisterPos();
+		if (customSpeed === 0) {
+			this.position[0] = tx;
+			this.position[1] = ty;
+			this.position[2] = Altitude.getCellHeight(tx, ty);
+			if (resetPosition) {
+				this.damageDestX = tx;
+				this.damageDestY = ty;
+				this._knockbackDestX = null;
+				this._knockbackDestY = null;
+			}
+			this.setState(this.ACTION.WALK, resetPosition);
+			this.walk.pathStartCell = 0;
+			this.isNeverAnimation = true;
+		} else {
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
+			this.setState(this.ACTION.WALK, false);
+			this.walk.pathStartCell = 0;
+			this.isNeverAnimation = false;
+			this.isMotionFreezed = true;
+		}
+		return true;
+	}
+	const inDamage = this.action === this.ACTION.HURT;
+	this.resetRoute();
+	if (resetPosition || !inDamage) {
+		this.position[0] = tx;
+		this.position[1] = ty;
+		this.position[2] = Altitude.getCellHeight(tx, ty);
+		this.walk.lastPos.set(this.position);
+		if (resetPosition) {
+			this.damageDestX = tx;
+			this.damageDestY = ty;
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
+		}
+	}
+	this.setState(this.ACTION.IDLE, resetPosition);
+	return false;
+}
+/**
+* Fast relocation (matches CGameActor::SendMsg(AM_FASTMOVE) in GameObject.cpp:4501-4517).
+*
+* @param {number} x
+* @param {number} y
+*/
+function fastMove(x, y) {
+	if (this.objecttype === this.constructor.TYPE_PC) this._fastMoveTrail = true;
+	this.isFastMoving = true;
+	if (this.stopMove(x, y, 15, false)) {
+		this.animation.frame = 7;
+		this.isMotionFreezed = true;
+	}
+}
+/**
+* Compatibility wrapper for fast relocation callers.
+*
+* @param {number} to_x
+* @param {number} to_y
+* @param {number} [speed=15]
+* @param {function} [onEnd]
+* @param {boolean} [keepDirection=false]
+* @returns {boolean}
+*/
+function fastMoveTo(to_x, to_y, speed = 15, onEnd = null, keepDirection = false) {
+	this._preserveDirection = !!keepDirection;
+	const started = this.stopMove(to_x, to_y, speed || 15, false);
+	if (started) {
+		this.isFastMoving = true;
+		if (onEnd) this.walk.onEnd = onEnd;
+	} else if (onEnd) onEnd();
+	return started;
+}
+/**
+* Desktop AM_PREMOVE handler (Player.cpp:4078-4083).
+*
+* @param {number} x
+* @param {number} y
+*/
+function preMove(x, y) {
+	this.preMoveOn = true;
+	this.preMoveStartTick = Date.now();
+	this.preMoveDestX = x | 0;
+	this.preMoveDestY = y | 0;
+}
+/**
+* Queue a delayed hit impact (matches CGameActor::willBeAttackedList / AM_WILL_BE_ATTACKED).
+*
+* @param {object} msg
+*/
+function queueDamage(msg) {
+	this.damageQueue.push(msg);
+}
+/**
+* Process due damage impacts on the frame loop before movement/state processing
+* (matches CGameActor::ProcessDamageMessages + AM_ATTACKED* in GameObject.cpp:1745-2025).
+*/
+function processDamageMessages() {
+	const queue = this.damageQueue;
+	if (!queue || queue.length === 0) return;
+	const now = Date.now();
+	for (let i = 0; i < queue.length;) {
+		const msg = queue[i];
+		if (now >= msg.time) {
+			queue.splice(i, 1);
+			if (typeof msg.onImpact === "function") msg.onImpact();
+			const hasKnockback = typeof msg.cellX === "number" && typeof msg.cellY === "number" && msg.cellX >= 0 && msg.cellY >= 0;
+			const isPC = this.objecttype === this.constructor.TYPE_PC || this.objecttype === this.constructor.TYPE_DISGUISED;
+			const isAttacking = this.action === this.ACTION.ATTACK || this.action === this.ACTION.ATTACK1 || this.action === this.ACTION.ATTACK2 || this.action === this.ACTION.ATTACK3;
+			if (msg.damage > 0 && !msg.isEndure && this.action !== this.ACTION.DIE && !(isPC && isAttacking)) {
+				this.damageDestX = hasKnockback ? msg.cellX : this.position[0];
+				this.damageDestY = hasKnockback ? msg.cellY : this.position[1];
+				this._knockbackDestX = null;
+				this._knockbackDestY = null;
+				const opt = {};
+				if (typeof msg.attackedMT === "number" && msg.attackedMT > 0) opt.speed = Math.max(24, msg.attackedMT / 4);
+				this.setState(this.ACTION.HURT, true, opt);
+			} else if (hasKnockback) {
+				if (this.action === this.ACTION.HURT) {
+					this.damageDestX = msg.cellX;
+					this.damageDestY = msg.cellY;
+					this.damageStartTick = now;
+				} else {
+					if (this.action === this.ACTION.WALK && !this.isFastMoving) {
+						this.resetRoute();
+						this.setState(this.ACTION.IDLE, false);
+					}
+					this._knockbackDestX = msg.cellX;
+					this._knockbackDestY = msg.cellY;
+					this._knockbackStartTick = now;
+				}
+			}
+		} else ++i;
+	}
+}
+/**
+* Process walking and ST_DAMAGE interpolation each frame
+* (matches CPlayer::OnProcess preMoveOn + CGameActor::ProcessState ST_MOVE & ST_DAMAGE).
+*/
+function walkProcess() {
+	if (this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG || this.objecttype === this.constructor.TYPE_CART) return;
+	const now = Date.now();
+	const serverTime = SessionStorage_default.getServerTime(now);
+	const walk = this.walk;
+	const pos = this.position;
+	if (this === SessionStorage_default.Entity && this.preMoveOn) {
+		if (now > ((SessionStorage_default.ping && SessionStorage_default.ping.averagePing ? SessionStorage_default.ping.averagePing : 0) >> 1) + this.preMoveStartTick) {
+			this.preMoveOn = false;
+			const sub = worldToSubcell(pos[0], pos[1]);
+			if (this.findRoute(sub.col, sub.row, sub.subX, sub.subY, this.preMoveDestX, this.preMoveDestY, walk.speed, serverTime)) {
+				this.setState(this.ACTION.WALK, true);
+				walk.pathStartCell = 0;
+			}
+		}
+	}
+	if (typeof this._knockbackDestX === "number" && typeof this._knockbackDestY === "number" && isFinite(this._knockbackDestX) && isFinite(this._knockbackDestY)) {
+		const remaining = this._knockbackStartTick - now + 200;
+		const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
+		if (remaining > 0 && elapsed > 0) {
+			const ratio = Math.min(elapsed / remaining, 1);
+			pos[0] += (this._knockbackDestX - pos[0]) * ratio;
+			pos[1] += (this._knockbackDestY - pos[1]) * ratio;
+			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+		} else if (remaining <= 0) {
+			pos[0] = this._knockbackDestX;
+			pos[1] = this._knockbackDestY;
+			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			walk.lastPos.set(pos);
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
+			if (this.action !== this.ACTION.WALK && this.action !== this.ACTION.DIE) this.registerPos();
+		}
+	}
+	if (this.action === this.ACTION.HURT) {
+		const hasDest = typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY);
+		if (hasDest) {
+			const remaining = this.damageStartTick - now + 200;
+			const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
+			if (remaining > 0 && elapsed > 0) {
+				const ratio = Math.min(elapsed / remaining, 1);
+				pos[0] += (this.damageDestX - pos[0]) * ratio;
+				pos[1] += (this.damageDestY - pos[1]) * ratio;
+				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			}
+		}
+		if (!this.animation.play) {
+			if (hasDest) {
+				pos[0] = this.damageDestX;
+				pos[1] = this.damageDestY;
+				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			}
+			this.setState(this.ACTION.IDLE, true);
+		}
+		this.lastProcessStateTime = now;
+		walk.lastServerTime = serverTime;
+		return;
+	}
+	if ((this.action === this.ACTION.WALK || this.isFastMoving) && walk.count >= 2 && walk.ticks[0] !== 0) {
+		const oldX = pos[0];
+		const oldY = pos[1];
+		const pt = nextPoint(walk, serverTime);
+		walk.pathStartCell = pt.index;
+		const lastServer = walk.lastServerTime || serverTime;
+		const dtNext = Math.max(0, pt.nextTick - lastServer | 0);
+		const dtNow = Math.max(0, serverTime - lastServer | 0);
+		if (dtNext > 0 && dtNow > 0) {
+			const ratio = Math.min(dtNow / dtNext, 1);
+			pos[0] = oldX + (pt.x - oldX) * ratio;
+			pos[1] = oldY + (pt.y - oldY) * ratio;
+		}
+		if (!this.isNeverAnimation) {
+			if (!this._preserveDirection && (pos[0] !== oldX || pos[1] !== oldY)) this.direction = quantizeDir(offsetToFloatDir(pos[0] - oldX, pos[1] - oldY));
+			const stepDist = Math.hypot(pos[0] - oldX, pos[1] - oldY);
+			walk.dist += stepDist;
+		}
+		walk.lastPos[0] = pos[0];
+		walk.lastPos[1] = pos[1];
+		walk.index = pt.index >= 0 ? (pt.index + 1) * 2 : walk.total;
+		walk.prevTick = now;
+		if (pt.index !== -1 || (serverTime - pt.nextTick | 0) < 0) {
+			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			this.lastProcessStateTime = now;
+			walk.lastServerTime = serverTime;
+			return;
+		}
+		pos[0] = pt.x;
+		pos[1] = pt.y;
+		pos[2] = Altitude.getCellHeight(pt.x, pt.y);
+		walk.lastPos.set(pos);
+		this.isNeverAnimation = false;
+		this.isMotionFreezed = false;
+		this.isFastMoving = false;
+		this._fastMoveTrail = false;
+		this._preserveDirection = false;
+		this.isAsuraAttack = false;
+		this.setState(this.ACTION.IDLE, true);
+		this.onWalkEnd();
+		if (walk.onEnd) {
+			const cb = walk.onEnd;
+			walk.onEnd = null;
+			cb();
+		}
+		this.resetRoute();
+		this.lastProcessStateTime = now;
+		walk.lastServerTime = serverTime;
+		return;
+	}
+	this.lastProcessStateTime = now;
+	walk.lastServerTime = serverTime;
+}
+/**
+* Trigger companion attack lunge/dive (matches CMsgEffect::SendMsg(AM_REQ_ATTACK) in MsgEffect.cpp:1642-1658).
+*
+* @param {number} targetX Target cell X
+* @param {number} targetY Target cell Y
+* @param {number} [targetZ] Target world height (optional)
+*/
+function triggerCompanionAttack(targetX, targetY, targetZ) {
+	if (this.objecttype === this.constructor.TYPE_FALCON) {
+		const tz = typeof targetZ === "number" ? targetZ : Altitude.getCellHeight(targetX, targetY);
+		this._velX = (targetX - this.position[0]) / 10;
+		this._velY = (targetY - this.position[1]) / 10;
+		this._velZ = (tz - this.position[2]) / 10;
+		this._activeMotion = 1;
+		this._motionInitialized = false;
+		this._attackTick = 0;
+		this._attackClimbing = false;
+	} else if (this.objecttype === this.constructor.TYPE_WUG) {
+		this._velX = (targetX - this.position[0]) / 10;
+		this._velY = (targetY - this.position[1]) / 10;
+		this._activeMotion = 1;
+		this._attackTick = 0;
+		this.setAction({
+			action: this.ACTION.ATTACK,
+			frame: 0,
+			repeat: false,
+			play: true,
+			next: false
+		});
+	}
+}
+/**
+* Update attached companion entities (Cart, Falcon/Owl/Windhawk Hawk, Wug/Baby Warg/Windhawk Wolf)
+* using exact desktop CMsgEffect::FollowOwner & OnProcess physics (normalized to 60Hz ticks).
+*
+* Scale conversion: desktop cellSize = 5.0 world units = 1.0 roBrowser map cell.
+*/
+function entitiesWalkProcess() {
+	if (!this.cart && !this.falcon && !this.wug) return;
+	const now = Date.now();
+	const dtTick = this._companionLastTick ? Math.min(Math.max((now - this._companionLastTick) / DESKTOP_EFFECT_TICK_MS, 0), 4) : 1;
+	this._companionLastTick = now;
+	const ownerX = this.position[0];
+	const ownerY = this.position[1];
+	const isOwnerHidden = !!this.hideEntity || !!(this._effectState & (StatusState_default.EffectState.INVISIBLE | StatusState_default.EffectState.HIDE | StatusState_default.EffectState.CLOAK));
+	if (this.cart) {
+		const cart = this.cart;
+		const retDist = 1;
+		const dx = cart.position[0] - ownerX;
+		const dy = cart.position[1] - ownerY;
+		const dist = Math.hypot(dx, dy);
+		if (dist > retDist) {
+			const factor = retDist / dist;
+			const newX = ownerX + dx * factor;
+			const newY = ownerY + dy * factor;
+			const deltaMove = Math.hypot(newX - cart.position[0], newY - cart.position[1]);
+			cart.position[0] = newX;
+			cart.position[1] = newY;
+			cart.position[2] = Altitude.getCellHeight(newX, newY);
+			if (cart.walk) cart.walk.dist += deltaMove;
+			cart.direction = quantizeDir(offsetToFloatDir(ownerX - newX, ownerY - newY));
+			if (cart.action !== cart.ACTION.WALK) cart.setAction({
+				action: cart.ACTION.WALK,
+				play: true,
+				repeat: true
+			});
+		} else if (cart.action !== cart.ACTION.IDLE) cart.setAction({
+			action: cart.ACTION.IDLE,
+			frame: cart.animation.frame,
+			play: false,
+			repeat: true
+		});
+		cart.effectColor.set(this.effectColor);
+		cart.hideEntity = isOwnerHidden;
+	}
+	if (this.falcon) {
+		const bird = this.falcon;
+		const birdX = bird.position[0];
+		const birdY = bird.position[1];
+		if (bird._activeMotion === 1) {
+			const toOwnerX = ownerX - birdX;
+			const toOwnerY = ownerY - birdY;
+			if (toOwnerX !== 0 || toOwnerY !== 0) bird.direction = (quantizeDir(offsetToFloatDir(toOwnerX, toOwnerY)) + 4) % 8;
+			else if (bird._velX !== 0 || bird._velY !== 0) bird.direction = quantizeDir(offsetToFloatDir(bird._velX, bird._velY));
+			if (bird.action !== bird.ACTION.WALK || bird.animation.play !== false) bird.setAction({
+				action: bird.ACTION.WALK,
+				frame: 0,
+				play: false,
+				repeat: false
+			});
+			bird.position[0] += bird._velX * dtTick;
+			bird.position[1] += bird._velY * dtTick;
+			if (bird._attackTick <= 10 || bird._attackTick >= 25) bird.position[2] += bird._velZ * dtTick;
+			if (!bird._attackClimbing && bird._attackTick >= 25) {
+				bird._attackClimbing = true;
+				bird._velZ *= -1.9;
+			}
+			bird._attackTick += dtTick;
+			if (bird._attackTick > 35) {
+				bird._activeMotion = 0;
+				bird._attackClimbing = false;
+				bird._motionInitialized = false;
+			}
+		} else {
+			const dist = Math.hypot(birdX - ownerX, birdY - ownerY);
+			let approach = false;
+			if (dist > 5 && !bird._motionInitialized) approach = true;
+			else if (dist <= 5 && !bird._motionInitialized) {
+				bird._motionInitialized = true;
+				approach = true;
+			}
+			if (approach) {
+				const step = Math.min(dtTick / 25, 1);
+				bird.position[0] += (ownerX - birdX) * step;
+				bird.position[1] += (ownerY - birdY) * step;
+				if (bird.action !== bird.ACTION.IDLE || bird.animation.play !== false || bird.animation.frame !== 8) bird.setAction({
+					action: bird.ACTION.IDLE,
+					frame: 8,
+					play: false,
+					repeat: true
+				});
+			} else {
+				if (dist > 2.4) {
+					const stepDist = Math.min(.2 * dtTick, dist);
+					bird.position[0] += (ownerX - birdX) / dist * stepDist;
+					bird.position[1] += (ownerY - birdY) / dist * stepDist;
+				} else if (dist > .6) {
+					const step = Math.min(dtTick / 20, 1);
+					bird.position[0] += (ownerX - birdX) * step;
+					bird.position[1] += (ownerY - birdY) * step;
+				}
+				if (bird.action !== bird.ACTION.IDLE || !bird.animation.play || bird.animation.speed !== BIRD_ANIM_SPEED_MS) bird.setAction({
+					action: bird.ACTION.IDLE,
+					frame: 0,
+					play: true,
+					repeat: true,
+					speed: BIRD_ANIM_SPEED_MS
+				});
+			}
+			bird.direction = quantizeDir(offsetToFloatDir(ownerX - bird.position[0], ownerY - bird.position[1]));
+			bird.position[2] = Altitude.getCellHeight(bird.position[0], bird.position[1]) + 5;
+		}
+		bird.effectColor[3] = this.effectColor[3];
+		bird.hideEntity = isOwnerHidden;
+	}
+	if (this.wug) {
+		const wug = this.wug;
+		const wugX = wug.position[0];
+		const wugY = wug.position[1];
+		if (wug._activeMotion === 1) {
+			const toOwnerX = ownerX - wugX;
+			const toOwnerY = ownerY - wugY;
+			if (toOwnerX !== 0 || toOwnerY !== 0) wug.direction = (quantizeDir(offsetToFloatDir(toOwnerX, toOwnerY)) + 4) % 8;
+			else if (wug._velX !== 0 || wug._velY !== 0) wug.direction = quantizeDir(offsetToFloatDir(wug._velX, wug._velY));
+			if (wug._attackTick < 8) {
+				const moveTicks = Math.min(dtTick, 8 - wug._attackTick);
+				wug.position[0] += wug._velX * moveTicks;
+				wug.position[1] += wug._velY * moveTicks;
+			}
+			wug._attackTick += dtTick;
+			if (!wug.animation.play || wug._attackTick >= WARG_ATTACK_FALLBACK_TICKS) wug._activeMotion = 0;
+		} else {
+			const dist = Math.hypot(wugX - ownerX, wugY - ownerY);
+			let desiredAction = wug.action;
+			if (dist > 3) {
+				const dx = wugX - ownerX;
+				const dy = wugY - ownerY;
+				const radius = dist - .14 * dtTick;
+				const scale = (radius <= 3 ? 2.98 : radius) / dist;
+				const newX = ownerX + dx * scale;
+				const newY = ownerY + dy * scale;
+				wug.walk.dist += Math.hypot(newX - wugX, newY - wugY);
+				wug.position[0] = newX;
+				wug.position[1] = newY;
+				if (this.action === this.ACTION.IDLE && dist < 3.2) desiredAction = wug.ACTION.IDLE;
+				else desiredAction = wug.ACTION.WALK;
+			} else if (this.action === this.ACTION.HURT) desiredAction = wug.ACTION.HURT;
+			else if (this.action === this.ACTION.DIE) desiredAction = wug.ACTION.DIE;
+			else if (this.action === this.ACTION.IDLE || dist <= 2.8) desiredAction = wug.ACTION.IDLE;
+			if (wug.action !== desiredAction) wug.setAction({
+				action: desiredAction,
+				frame: 0,
+				play: true,
+				repeat: desiredAction !== wug.ACTION.DIE
+			});
+			wug.direction = quantizeDir(offsetToFloatDir(ownerX - wug.position[0], ownerY - wug.position[1]));
+		}
+		wug.position[2] = Altitude.getCellHeight(wug.position[0], wug.position[1]);
+		wug.effectColor[3] = this.effectColor[3];
+		wug.hideEntity = isOwnerHidden;
+	}
+}
+/**
+* Reset active route state.
+*
+* @param {boolean} [keepDistance=false]
+*/
+function resetRoute(keepDistance) {
+	if (this.isFastMoving && this._bodyState !== StatusState_default.BodyState.STONE && this._bodyState !== StatusState_default.BodyState.FREEZE) this.isMotionFreezed = false;
+	this.isFastMoving = false;
+	this._fastMoveTrail = false;
+	this._preserveDirection = false;
+	this.isNeverAnimation = false;
+	this.walk.tick = 0;
+	this.walk.prevTick = 0;
+	if (!keepDistance) this.walk.dist = 0;
+	this.walk.path.fill(0);
+	this.walk.ticks.fill(0);
+	this.walk.lastPos[0] = 0;
+	this.walk.lastPos[1] = 0;
+	this.walk.lastPos[2] = 0;
+	this.walk.pathStartCell = 0;
+	if (this.walk.onEnd) {
+		const cb = this.walk.onEnd;
+		this.walk.onEnd = null;
+		cb();
+	}
+	this.walk.index = 0;
+	this.walk.total = 0;
+	this.walk.count = 0;
+}
+/**
+* Legacy helper kept for compatibility if external plugins invoke it.
+*/
+function walkToNonWalkableGround(from_x, from_y, to_x, to_y, range, isOverShoot, isAttacking) {
+	if ((this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG) && isAttacking) this.triggerCompanionAttack(to_x, to_y);
+}
+function distance(entity1, entity2) {
+	const x1 = entity1.position[0];
+	const y1 = entity1.position[1];
+	const x2 = entity2.position[0];
+	const y2 = entity2.position[1];
+	return Math.hypot(x2 - x1, y2 - y1);
+}
+/**
+* Initialize and export methods
+*/
+function Init$11() {
+	this.onWalkEnd = function onWalkEnd() {};
+	this._preserveDirection = false;
+	this.isFastMoving = false;
+	this._fastMoveTrail = false;
+	this._enableTrail = false;
+	this.lastProcessStateTime = 0;
+	this.standTick = Date.now() - 1200;
+	this.preMoveOn = false;
+	this.preMoveStartTick = 0;
+	this.preMoveDestX = -1;
+	this.preMoveDestY = -1;
+	this.damageQueue = [];
+	this._knockbackDestX = null;
+	this._knockbackDestY = null;
+	this._knockbackStartTick = 0;
+	this._companionLastTick = 0;
+	this._activeMotion = 0;
+	this._motionInitialized = false;
+	this._attackTick = 0;
+	this._attackClimbing = false;
+	this._velX = 0;
+	this._velY = 0;
+	this._velZ = 0;
+	this.walk = new WalkStructure();
+	this.findRoute = findRoute;
+	this.walkTo = walkTo;
+	this.stopMove = stopMove;
+	this.fastMove = fastMove;
+	this.fastMoveTo = fastMoveTo;
+	this.preMove = preMove;
+	this.walkToNonWalkableGround = walkToNonWalkableGround;
+	this.walkProcess = walkProcess;
+	this.entitiesWalkProcess = entitiesWalkProcess;
+	this.triggerCompanionAttack = triggerCompanionAttack;
+	this.queueDamage = queueDamage;
+	this.processDamageMessages = processDamageMessages;
+	this.registerPos = registerPos$1;
+	this.unregisterPos = unregisterPos$1;
+	this.resetRoute = resetRoute;
+	this.distance = distance;
+}
+var DIAGONAL_FACTOR, DESKTOP_EFFECT_TICK_MS, BIRD_ANIM_SPEED_MS, WARG_ATTACK_FALLBACK_TICKS, _subcellScratch, _nextPointScratch;
+var init_EntityWalk = __esmMin((() => {
+	init_PathFinding();
+	init_Altitude$1();
+	init_SessionStorage();
+	init_StatusState();
+	DIAGONAL_FACTOR = 1.414;
+	DESKTOP_EFFECT_TICK_MS = 16;
+	BIRD_ANIM_SPEED_MS = 96;
+	WARG_ATTACK_FALLBACK_TICKS = 120;
+	_subcellScratch = {
+		col: 0,
+		row: 0,
+		subX: 8,
+		subY: 8
+	};
+	_nextPointScratch = {
+		index: -1,
+		nextTick: 0,
+		x: 0,
+		y: 0
+	};
+}));
+// src/Engine/MapEngine/MovementController.js
+/**
+* Register a callback returning true if a movement-blocking menu window is open
+* (Laphine Synthesis, Laphine Upgrade, Item Reform, Enchant, Rune System — matches CGameMode::IsMenuWindowOpen).
+*
+* @param {function(): boolean} fn
+*/
+function setMenuWindowCheck(fn) {
+	_menuWindowCheck = fn;
+}
+/**
+* Check if any movement-blocking menu window is open.
+*
+* @returns {boolean}
+*/
+function isMenuWindowOpen() {
+	return typeof _menuWindowCheck === "function" ? !!_menuWindowCheck() : false;
+}
+/**
+* Set or clear the noMove lock (matches CGameMode::noMove / noMoveStartTick).
+*
+* @param {boolean} locked
+* @param {number} [now=Date.now()]
+*/
+function setNoMove(locked, now = Date.now()) {
+	SessionStorage_default.noMove = !!locked;
+	if (locked) SessionStorage_default.noMoveStartTick = now;
+}
+/**
+* Clear stale noMove lock after 5000ms on mouse press (matches GameMode.cpp:9973).
+*
+* @param {number} [now=Date.now()]
+*/
+function checkNoMoveTimeout(now = Date.now()) {
+	if (SessionStorage_default.noMove && now > SessionStorage_default.noMoveStartTick + NO_MOVE_TIMEOUT_MS) SessionStorage_default.noMove = false;
+}
+/**
+* Check if a cell is walkable (not blocked and not cliff).
+*
+* @param {number} x
+* @param {number} y
+* @returns {boolean}
+*/
+function isWalkableCell(x, y) {
+	return !!(Altitude.getCellType(x | 0, y | 0) & Altitude.TYPE.WALKABLE);
+}
+/**
+* Check if a target cell is directly valid for walking (matches CGameMode::IsValidCell).
+*
+* @param {object} player
+* @param {number} x
+* @param {number} y
+* @returns {boolean}
+*/
+function isValidMoveCell(player, x, y) {
+	const tx = x | 0;
+	const ty = y | 0;
+	if (!isWalkableCell(tx, ty)) return false;
+	if (player.walk && tx === player.walk.destCellX && ty === player.walk.destCellY) return false;
+	const sub = worldToSubcell(player.position[0], player.position[1]);
+	return PathFinding_default.canFindPath(sub.col, sub.row, tx, ty) && !EntityManager.isRegisterCell(tx, ty);
+}
+/**
+* Walk back along the line from clicked `(x, y)` toward the player checking the
+* 9-cell neighborhood at each step for the closest walkable, unregistered, reachable cell
+* (matches CGameMode::GetClosestValidCell in ClientMessenger.cpp:4046-4098).
+*
+* @param {object} player
+* @param {number} x
+* @param {number} y
+* @param {Array<number>} out [x, y]
+* @returns {boolean}
+*/
+function getClosestValidCell(player, x, y, out) {
+	const tx = x | 0;
+	const ty = y | 0;
+	const sub = worldToSubcell(player.position[0], player.position[1]);
+	const col = sub.col;
+	const row = sub.row;
+	const deltaX = col - tx;
+	const deltaY = row - ty;
+	if (Math.abs(deltaX) >= Math.abs(deltaY)) {
+		if (deltaX === 0) return false;
+		const step = deltaX > 0 ? 1 : -1;
+		for (let cellX = tx; cellX !== col; cellX += step) {
+			const cellY = Math.trunc((cellX - tx) * deltaY / deltaX) + ty;
+			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
+				const cx = cellX + CLOSEST_OFFSETS[i][0];
+				const cy = cellY + CLOSEST_OFFSETS[i][1];
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
+					if (cx === col && cy === row) return false;
+					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
+						out[0] = cx;
+						out[1] = cy;
+						return true;
+					}
+				}
+			}
+		}
+	} else {
+		if (deltaY === 0) return false;
+		const step = deltaY > 0 ? 1 : -1;
+		for (let cellY = ty; cellY !== row; cellY += step) {
+			const cellX = Math.trunc((cellY - ty) * deltaX / deltaY) + tx;
+			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
+				const cx = cellX + CLOSEST_OFFSETS[i][0];
+				const cy = cellY + CLOSEST_OFFSETS[i][1];
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
+					if (cx === col && cy === row) return false;
+					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
+						out[0] = cx;
+						out[1] = cy;
+						return true;
+					}
+				}
+			}
+		}
+	}
+	return false;
+}
+/**
+* Resolve a ground click `(x, y)` to a valid destination cell (matches GameMode.cpp:9608-9628).
+*
+* @param {object} player
+* @param {number} x
+* @param {number} y
+* @param {Array<number>} out
+* @returns {boolean}
+*/
+function resolveGroundClickCell(player, x, y, out) {
+	const tx = x | 0;
+	const ty = y | 0;
+	if (isValidMoveCell(player, tx, ty)) {
+		out[0] = tx;
+		out[1] = ty;
+		return true;
+	}
+	return getClosestValidCell(player, tx, ty, out);
+}
+/**
+* Low-level move packet sender with 350ms standTick throttle and IsMenuWindowOpen guard
+* (matches CPlayer::SendMsg(AM_REQ_MOVE_PRIMITIVE) -> CGameMode::SendMsg(MM_REQUEST_MOVE)).
+*
+* @param {number} x
+* @param {number} y
+* @param {number} [now=Date.now()]
+* @returns {boolean} True if packet was sent
+*/
+function requestMovePrimitive(x, y, now = Date.now()) {
+	const player = SessionStorage_default.Entity;
+	if (!player || player.action === player.ACTION.DIE) return false;
+	if (isMenuWindowOpen()) return false;
+	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) return false;
+	player.standTick = now;
+	const tx = x | 0;
+	const ty = y | 0;
+	_lastRequestedDestX = tx;
+	_lastRequestedDestY = ty;
+	let pkt;
+	if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
+	else pkt = new PACKET.CZ.REQUEST_MOVE();
+	pkt.dest[0] = tx;
+	pkt.dest[1] = ty;
+	Network.sendPacket(pkt);
+	return true;
+}
+/**
+* Bind a post-walk action packet together with its destination cell (for callers that
+* send their own movement packet, such as MobileUI and JoystickCharacterControl).
+*
+* @param {object|null} actionPkt
+* @param {number} [x=-1]
+* @param {number} [y=-1]
+*/
+function setMoveAction(actionPkt, x = -1, y = -1) {
+	SessionStorage_default.moveAction = actionPkt || null;
+	_moveActionRef = SessionStorage_default.moveAction;
+	if (SessionStorage_default.moveAction && typeof x === "number" && typeof y === "number" && x >= 0 && y >= 0) {
+		_moveActionDestX = x | 0;
+		_moveActionDestY = y | 0;
+		_lastRequestedDestX = _moveActionDestX;
+		_lastRequestedDestY = _moveActionDestY;
+	} else {
+		_moveActionDestX = -1;
+		_moveActionDestY = -1;
+	}
+}
+/**
+* Clear any queued post-walk action and its associated destination.
+*/
+function clearMoveAction() {
+	SessionStorage_default.moveAction = null;
+	_moveActionRef = null;
+	_moveActionDestX = -1;
+	_moveActionDestY = -1;
+}
+/**
+* Reset tracked move/action state on map change.
+*/
+function resetMoveState() {
+	_lastRequestedDestX = -1;
+	_lastRequestedDestY = -1;
+	clearMoveAction();
+}
+/**
+* Check whether `(tx, ty)` matches the player's currently active or most recently
+* requested walk destination.
+*
+* @param {object} player
+* @param {number} tx
+* @param {number} ty
+* @returns {boolean}
+*/
+function isSamePendingWalk(player, tx, ty) {
+	if (player.walk && player.walk.count > 1 && player.walk.destCellX === tx && player.walk.destCellY === ty) return true;
+	return _lastRequestedDestX === tx && _lastRequestedDestY === ty;
+}
+/**
+* Request an approach walk tied to a post-walk action packet (pickup, attack, skill).
+* - If blocked (dead / menu open): clears any queued action and returns false.
+* - If throttled within 350ms: preserves/updates the queued action when targeting the
+*   same pending or active walk destination (e.g. double-clicking a drop); otherwise
+*   clears any stale action and returns false.
+* - If accepted: sends the move packet and binds the action to `(tx, ty)`.
+*
+* @param {number} x
+* @param {number} y
+* @param {object} actionPkt
+* @param {number} [now=Date.now()]
+* @returns {boolean} True if the action is queued for the active/new walk
+*/
+function requestMoveWithAction(x, y, actionPkt, now = Date.now()) {
+	const player = SessionStorage_default.Entity;
+	if (!player || player.action === player.ACTION.DIE || isMenuWindowOpen()) {
+		clearMoveAction();
+		return false;
+	}
+	const tx = x | 0;
+	const ty = y | 0;
+	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) {
+		if (isSamePendingWalk(player, tx, ty)) {
+			setMoveAction(actionPkt, tx, ty);
+			return true;
+		}
+		clearMoveAction();
+		return false;
+	}
+	if (requestMovePrimitive(tx, ty, now)) {
+		setMoveAction(actionPkt, tx, ty);
+		return true;
+	}
+	clearMoveAction();
+	return false;
+}
+/**
+* Check whether the completed walk matches the destination of the queued `Session.moveAction`.
+* Returns true for legacy callers that assign `Session.moveAction` directly without a destination.
+*
+* @param {object} player
+* @returns {boolean}
+*/
+function isMoveActionReady(player) {
+	if (!SessionStorage_default.moveAction) return false;
+	if (_moveActionRef !== SessionStorage_default.moveAction || _moveActionDestX < 0 || _moveActionDestY < 0) return true;
+	if (!player || !player.position) return false;
+	const curX = Math.round(player.position[0]);
+	const curY = Math.round(player.position[1]);
+	if (curX === _moveActionDestX && curY === _moveActionDestY) return true;
+	return !!(player.walk && player.walk.destCellX === _moveActionDestX && player.walk.destCellY === _moveActionDestY);
+}
+/**
+* Player-initiated move request with attack cancel and special-state pre-engage deferral
+* (matches CPlayer::SendMsg(AM_REQ_MOVE) in Player.cpp:3987-4001).
+*
+* @param {number} x
+* @param {number} y
+* @param {number} [now=Date.now()]
+* @returns {boolean} True if sent immediately, false if deferred or blocked
+*/
+function requestMove(x, y, now = Date.now()) {
+	const player = SessionStorage_default.Entity;
+	if (!player || player.action === player.ACTION.DIE) return false;
+	clearMoveAction();
+	if (typeof player.isSpecialState === "function" && player.isSpecialState()) {
+		player.isPreengageMove = true;
+		player.preengageX = x | 0;
+		player.preengageY = y | 0;
+		return false;
+	}
+	player.isPreengageMove = false;
+	player.preengageX = -1;
+	player.preengageY = -1;
+	return requestMovePrimitive(x, y, now);
+}
+var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionRef, _moveActionDestX, _moveActionDestY, MovementController_default;
+var init_MovementController = __esmMin((() => {
+	init_SessionStorage();
+	init_NetworkManager();
+	init_PacketStructure();
+	init_PacketVerManager();
+	init_Altitude$1();
+	init_EntityManager();
+	init_PathFinding();
+	init_EntityWalk();
+	CLOSEST_OFFSETS = [
+		[0, 0],
+		[1, 0],
+		[1, 1],
+		[1, -1],
+		[-1, 0],
+		[-1, 1],
+		[-1, -1],
+		[0, 1],
+		[0, -1]
+	];
+	MOVE_THROTTLE_MS = 350;
+	HOLD_MOVE_INTERVAL_MS = 600;
+	NO_MOVE_TIMEOUT_MS = 5e3;
+	_menuWindowCheck = null;
+	_lastRequestedDestX = -1;
+	_lastRequestedDestY = -1;
+	_moveActionRef = null;
+	_moveActionDestX = -1;
+	_moveActionDestY = -1;
+	MovementController_default = {
+		MOVE_THROTTLE_MS,
+		HOLD_MOVE_INTERVAL_MS,
+		NO_MOVE_TIMEOUT_MS,
+		setMenuWindowCheck,
+		isMenuWindowOpen,
+		setNoMove,
+		checkNoMoveTimeout,
+		isWalkableCell,
+		isValidMoveCell,
+		getClosestValidCell,
+		resolveGroundClickCell,
+		requestMovePrimitive,
+		requestMoveWithAction,
+		setMoveAction,
+		clearMoveAction,
+		resetMoveState,
+		isMoveActionReady,
+		requestMove
+	};
+}));
 // src/UI/Components/JoystickUI/JoystickTargetService.js
 function getEntityInContext() {
 	let target = null;
@@ -263552,14 +264760,17 @@ function attack() {
 	pkt.action = 7;
 	pkt.targetGID = entityFocus.GID;
 	if (count < Player.attack_range + 1) {
+		MovementController_default.clearMoveAction();
 		Network.sendPacket(pkt);
 		return true;
 	}
-	SessionStorage_default.moveAction = pkt;
+	const destX = out[(count - 1) * 2];
+	const destY = out[(count - 1) * 2 + 1];
+	MovementController_default.setMoveAction(pkt, destX, destY);
 	if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
 	else pkt = new PACKET.CZ.REQUEST_MOVE();
-	pkt.dest[0] = out[(count - 1) * 2];
-	pkt.dest[1] = out[(count - 1) * 2 + 1];
+	pkt.dest[0] = destX;
+	pkt.dest[1] = destY;
 	Network.sendPacket(pkt);
 }
 function pickUp() {
@@ -263574,6 +264785,7 @@ function pickUp() {
 var direction$1, rotate$1, JoystickCharacterControl_default;
 var init_JoystickCharacterControl = __esmMin((() => {
 	init_SessionStorage();
+	init_MovementController();
 	init_EntityManager();
 	init_NetworkManager();
 	init_PacketStructure();
@@ -331373,1194 +332585,6 @@ var init_Trade$1 = __esmMin((() => {
 	Trade.mouseMode = GUIComponent.MouseMode.STOP;
 	Trade_default = UIManager.addComponent(Trade);
 }));
-// src/Renderer/Entity/EntityWalk.js
-/**
-* Convert world cell-center float coordinate (where integer `c` is the center of cell `c`)
-* into `(col, row, subX, subY)` with `subX, subY` in `[0..15]` (8 = cell center).
-* Matches CGameMode::WorldSubcell.
-*
-* @param {number} x
-* @param {number} y
-* @param {object} [out]
-* @returns {{col: number, row: number, subX: number, subY: number}}
-*/
-function worldToSubcell(x, y, out = _subcellScratch) {
-	const gx = x + .5;
-	const gy = y + .5;
-	const col = Math.floor(gx);
-	const row = Math.floor(gy);
-	const subX = Math.max(0, Math.min(15, Math.floor((gx - col) * 16)));
-	const subY = Math.max(0, Math.min(15, Math.floor((gy - row) * 16)));
-	out.col = col;
-	out.row = row;
-	out.subX = subX;
-	out.subY = subY;
-	return out;
-}
-/**
-* Convert a server `(cell, subcell)` pair (`subcell` in `0..15`, `8` = cell center)
-* into roBrowser float cell coordinates.
-*
-* @param {number} cell
-* @param {number} [sub=8]
-* @returns {number}
-*/
-function subcellToCoord(cell, sub = 8) {
-	return cell + ((typeof sub === "number" ? sub : 8) - 8) * .0625;
-}
-/**
-* Build per-waypoint arrival timestamps on `walk.ticks`
-* (matches CPathFinder::BuildMovementRoute in MovementRoute.cpp).
-*
-* @param {WalkStructure} walk
-* @param {number} count Number of waypoints (path pairs)
-* @param {number} routeStartTick Server timestamp in ms
-* @param {number} startX Fractional start X
-* @param {number} startY Fractional start Y
-* @param {number} speed Step duration in ms per straight cell
-*/
-function buildMovementRoute(walk, count, routeStartTick, startX, startY, speed) {
-	walk.startX = startX;
-	walk.startY = startY;
-	walk.count = count;
-	walk.total = count * 2;
-	walk.index = 2;
-	if (count <= 0) return;
-	const start = routeStartTick >>> 0;
-	walk.ticks[0] = start;
-	if (count > 1) {
-		const path = walk.path;
-		const dx0 = path[2] - startX;
-		const dy0 = path[3] - startY;
-		const initDuration = Math.floor(Math.hypot(dx0, dy0) * speed);
-		walk.ticks[1] = start + initDuration >>> 0;
-		const diagDuration = Math.floor(speed * DIAGONAL_FACTOR);
-		for (let i = 1; i < count - 1; ++i) {
-			const isDiag = path[(i + 1) * 2] !== path[i * 2] && path[(i + 1) * 2 + 1] !== path[i * 2 + 1];
-			walk.ticks[i + 1] = walk.ticks[i] + (isDiag ? diagDuration : speed) >>> 0;
-		}
-	}
-}
-/**
-* Find the active target waypoint for `serverTime`
-* (matches MovementRouteInterpolation::NextPoint in MovementRoute.cpp).
-*
-* @param {WalkStructure} walk
-* @param {number} serverTime
-* @param {object} [out]
-* @returns {{index: number, nextTick: number, x: number, y: number}}
-*/
-function nextPoint(walk, serverTime, out = _nextPointScratch) {
-	const count = walk.count;
-	if (count < 2 || walk.ticks[0] === 0) {
-		out.index = -1;
-		out.nextTick = 0;
-		out.x = walk.lastPos[0];
-		out.y = walk.lastPos[1];
-		return out;
-	}
-	const path = walk.path;
-	const ticks = walk.ticks;
-	if ((ticks[0] - serverTime | 0) > 0) {
-		out.index = 0;
-		out.nextTick = ticks[1];
-		out.x = path[2];
-		out.y = path[3];
-		return out;
-	}
-	const last = count - 1;
-	for (let i = 0; i < last; ++i) if ((serverTime - ticks[i] | 0) >= 0 && (ticks[i + 1] - serverTime | 0) > 0) {
-		out.index = i;
-		out.nextTick = ticks[i + 1];
-		out.x = path[(i + 1) * 2];
-		out.y = path[(i + 1) * 2 + 1];
-		return out;
-	}
-	out.index = -1;
-	out.nextTick = ticks[last];
-	out.x = path[last * 2];
-	out.y = path[last * 2 + 1];
-	return out;
-}
-/**
-* WalkStructure — pathfinding movement controller for entity walking
-*
-* @class WalkStructure
-*/
-function WalkStructure() {
-	this.speed = 150;
-	this.tick = 0;
-	this.prevTick = 0;
-	this.lastServerTime = 0;
-	this.dist = 0;
-	this.path = new Int16Array((PathFinding_default.MAX_WALKPATH + 1) * 2);
-	this.ticks = new Uint32Array(PathFinding_default.MAX_WALKPATH + 1);
-	this.pos = /* @__PURE__ */ new Float32Array(3);
-	this.lastPos = /* @__PURE__ */ new Float32Array(3);
-	this.startX = 0;
-	this.startY = 0;
-	this.pathStartCell = 0;
-	this.destCellX = -1;
-	this.destCellY = -1;
-	this.onEnd = null;
-	this.index = 0;
-	this.total = 0;
-	this.count = 0;
-}
-/**
-* Convert dx/dy offset to a floating-point direction in [0..8).
-* 0 = south, 2 = west, 4 = north, 6 = east.
-*/
-function offsetToFloatDir(dx, dy) {
-	if (dx === 0 && dy === 0) return 0;
-	let dir = (-Math.atan2(dy, dx) / (Math.PI / 4) + 6) % 8;
-	if (dir < 0) dir += 8;
-	return dir;
-}
-/**
-* Quantize floating-point direction to integer [0..7].
-*/
-function quantizeDir(floatDir) {
-	return Math.round(floatDir) % 8;
-}
-/**
-* Check whether this entity should reserve a cell in the stationary actor registry
-* (matches CGameActor::RegisterPos, CPlayer::RegisterPos no-op, and CNpc::RegisterPos exclusions).
-*
-* @param {object} entity
-* @returns {boolean}
-*/
-function isBlockingActor(entity) {
-	if (entity === SessionStorage_default.Entity || entity.GID === void 0 || entity.GID === null || entity.GID < 0) return false;
-	const Ctor = entity.constructor;
-	const type = entity.objecttype;
-	if (typeof type !== "number" || type < 0) return false;
-	if (Ctor.TYPE_ITEM !== void 0 && type === Ctor.TYPE_ITEM || Ctor.TYPE_ITEM2 !== void 0 && type === Ctor.TYPE_ITEM2 || Ctor.TYPE_SKILL !== void 0 && type === Ctor.TYPE_SKILL || Ctor.TYPE_CHAT !== void 0 && type === Ctor.TYPE_CHAT || Ctor.TYPE_PET !== void 0 && type === Ctor.TYPE_PET || Ctor.TYPE_NPC2 !== void 0 && type === Ctor.TYPE_NPC2) return false;
-	if (entity._job === 45 || entity._job === 111 || entity._job === 139) return false;
-	return true;
-}
-/**
-* Register this actor's current cell in the stationary actor registry
-* (matches CGameActor::RegisterPos; no-op for local player per CPlayer::RegisterPos).
-*/
-function registerPos$1() {
-	if (!isBlockingActor(this)) return;
-	const Manager = this.constructor && this.constructor.Manager;
-	if (!Manager || typeof Manager.registerPos !== "function") return;
-	const sub = worldToSubcell(this.position[0], this.position[1]);
-	Manager.registerPos(this.GID, sub.col, sub.row);
-}
-/**
-* Unregister this actor from the stationary actor registry
-* (matches CGameActor::UnRegisterPos; no-op for local player per CPlayer::UnRegisterPos).
-*/
-function unregisterPos$1() {
-	if (this === SessionStorage_default.Entity) return;
-	const Manager = this.constructor && this.constructor.Manager;
-	if (Manager && typeof Manager.unregisterPos === "function") Manager.unregisterPos(this.GID);
-}
-/**
-* Compute and store a movement route from `(startX, startY, subX, subY)` to `(destX, destY)`
-* (matches CGameActor::FindRoute in ActorMovementRoute.cpp).
-*
-* @param {number} startX
-* @param {number} startY
-* @param {number} subX
-* @param {number} subY
-* @param {number} destX
-* @param {number} destY
-* @param {number} [speed]
-* @param {number} [routeStartTick]
-* @param {number} [range=0]
-* @returns {boolean}
-*/
-function findRoute(startX, startY, subX, subY, destX, destY, speed, routeStartTick, range = 0) {
-	const sx = startX | 0;
-	const sy = startY | 0;
-	const dx = destX | 0;
-	const dy = destY | 0;
-	if (sx === dx && sy === dy) return false;
-	const moveSpeed = Math.max(1, (typeof speed === "number" && speed > 0 ? speed : this.walk.speed) | 0);
-	const path = this.walk.path;
-	const count = PathFinding_default.search(sx, sy, dx, dy, range || 0, path);
-	if (!count || count <= 1) return false;
-	const sCoordX = subcellToCoord(sx, subX);
-	const sCoordY = subcellToCoord(sy, subY);
-	const nowServer = SessionStorage_default.getServerTime();
-	let startTick = typeof routeStartTick === "number" && routeStartTick > 0 ? routeStartTick >>> 0 : nowServer >>> 0;
-	buildMovementRoute(this.walk, count, startTick, sCoordX, sCoordY, moveSpeed);
-	if ((this.walk.ticks[count - 1] - nowServer | 0) <= 0) {
-		const retrySpeed = Math.max(1, Math.floor(moveSpeed * 10 / 13));
-		startTick = nowServer >>> 0;
-		buildMovementRoute(this.walk, count, startTick, sCoordX, sCoordY, retrySpeed);
-	}
-	this.walk.tick = startTick;
-	this.walk.prevTick = Date.now();
-	this.walk.lastServerTime = nowServer;
-	this.walk.pathStartCell = 0;
-	this.walk.destCellX = dx;
-	this.walk.destCellY = dy;
-	this.walk.pos.set(this.position);
-	this.walk.lastPos.set(this.position);
-	return true;
-}
-/**
-* Start walking to a destination cell (AM_MOVE / AM_INITMOVEENTRY / AM_MOVEENTRY).
-*
-* @param {number} from_x
-* @param {number} from_y
-* @param {number} to_x
-* @param {number} to_y
-* @param {number} [range]
-* @param {number} [moveStartTime]
-* @param {number} [moveEndTime]
-* @param {boolean} [isFastMove=false]
-* @param {number} [fastSpeed]
-* @param {number} [subX=8]
-* @param {number} [subY=8]
-* @param {boolean} [isMoveEntryUpdate=false] True for existing-actor AM_MOVEENTRY (does not force ST_STAND on failure)
-*/
-function walkTo(from_x, from_y, to_x, to_y, range, moveStartTime, moveEndTime, isFastMove, fastSpeed, subX = 8, subY = 8, isMoveEntryUpdate = false) {
-	if (isFastMove) {
-		this.stopMove(to_x, to_y, fastSpeed || 15, false);
-		return;
-	}
-	const isLocalPlayer = this === SessionStorage_default.Entity;
-	if (isLocalPlayer) this.preMoveOn = false;
-	const curX = this.position[0];
-	const curY = this.position[1];
-	if (!isFinite(curX) || !isFinite(curY) || curX === 0 && curY === 0) {
-		this.position[0] = subcellToCoord(from_x | 0, subX);
-		this.position[1] = subcellToCoord(from_y | 0, subY);
-		this.position[2] = Altitude.getCellHeight(this.position[0], this.position[1]);
-	}
-	const hadRoute = this.walk && this.walk.count > 1;
-	const moveSpeed = this.walk.speed || 150;
-	let found = this.findRoute(from_x, from_y, subX, subY, to_x, to_y, moveSpeed, moveStartTime, range || 0);
-	if (!found && isLocalPlayer) {
-		const sub = worldToSubcell(this.position[0], this.position[1]);
-		found = this.findRoute(sub.col, sub.row, sub.subX, sub.subY, to_x, to_y, moveSpeed, moveStartTime, range || 0);
-	}
-	if (found) {
-		if (!hadRoute) this.walk.dist = 0;
-		this._knockbackDestX = null;
-		this._knockbackDestY = null;
-		this.isNeverAnimation = false;
-		this.isFastMoving = false;
-		this._fastMoveTrail = false;
-		this._preserveDirection = false;
-		this.setState(this.ACTION.WALK, true);
-		this.walk.pathStartCell = 0;
-		if (this.walk.count >= 2) {
-			const initDir = offsetToFloatDir(this.walk.path[2] - this.position[0], this.walk.path[3] - this.position[1]);
-			this.direction = quantizeDir(initDir);
-		}
-	} else if (!isLocalPlayer && !isMoveEntryUpdate) {
-		this.resetRoute();
-		this.setState(this.ACTION.IDLE, true);
-	}
-}
-/**
-* Stop actor movement (matches CGameActor::SendMsg(AM_STOPMOVE) in GameObject.cpp:2350-2401).
-* Handles both ID_ZC_STOPMOVE (isForce=false, customSpeed=0), ID_ZC_STOPMOVE_FORCE (isForce=true, customSpeed=0),
-* and ID_ZC_FASTMOVE (isForce=false, customSpeed=15).
-*
-* @param {number} x Target X cell
-* @param {number} y Target Y cell
-* @param {number} [customSpeed=0] 0 for standard stop (2ms/cell, 55ms if Asura), >0 for fast move (e.g. 15)
-* @param {boolean} [isForce=false] True for ID_ZC_STOPMOVE_FORCE (0x8cd): does not reset ST_DAMAGE position
-* @returns {boolean} True if a route was created
-*/
-function stopMove(x, y, customSpeed = 0, isForce = false) {
-	const tx = x | 0;
-	const ty = y | 0;
-	const routeStartTick = SessionStorage_default.getServerTime();
-	const sub = worldToSubcell(this.position[0], this.position[1]);
-	const speed = customSpeed === 0 ? this.isAsuraAttack ? 55 : 2 : customSpeed;
-	const resetPosition = !isForce;
-	if (this === SessionStorage_default.Entity) this.preMoveOn = false;
-	const found = this.findRoute(sub.col, sub.row, sub.subX, sub.subY, tx, ty, speed, routeStartTick);
-	this.walk.destCellX = tx;
-	this.walk.destCellY = ty;
-	if (found) {
-		this.unregisterPos();
-		if (customSpeed === 0) {
-			this.position[0] = tx;
-			this.position[1] = ty;
-			this.position[2] = Altitude.getCellHeight(tx, ty);
-			if (resetPosition) {
-				this.damageDestX = tx;
-				this.damageDestY = ty;
-				this._knockbackDestX = null;
-				this._knockbackDestY = null;
-			}
-			this.setState(this.ACTION.WALK, resetPosition);
-			this.walk.pathStartCell = 0;
-			this.isNeverAnimation = true;
-		} else {
-			this._knockbackDestX = null;
-			this._knockbackDestY = null;
-			this.setState(this.ACTION.WALK, false);
-			this.walk.pathStartCell = 0;
-			this.isNeverAnimation = false;
-			this.isMotionFreezed = true;
-		}
-		return true;
-	}
-	const inDamage = this.action === this.ACTION.HURT;
-	this.resetRoute();
-	if (resetPosition || !inDamage) {
-		this.position[0] = tx;
-		this.position[1] = ty;
-		this.position[2] = Altitude.getCellHeight(tx, ty);
-		this.walk.lastPos.set(this.position);
-		if (resetPosition) {
-			this.damageDestX = tx;
-			this.damageDestY = ty;
-			this._knockbackDestX = null;
-			this._knockbackDestY = null;
-		}
-	}
-	this.setState(this.ACTION.IDLE, resetPosition);
-	return false;
-}
-/**
-* Fast relocation (matches CGameActor::SendMsg(AM_FASTMOVE) in GameObject.cpp:4501-4517).
-*
-* @param {number} x
-* @param {number} y
-*/
-function fastMove(x, y) {
-	if (this.objecttype === this.constructor.TYPE_PC) this._fastMoveTrail = true;
-	this.isFastMoving = true;
-	if (this.stopMove(x, y, 15, false)) {
-		this.animation.frame = 7;
-		this.isMotionFreezed = true;
-	}
-}
-/**
-* Compatibility wrapper for fast relocation callers.
-*
-* @param {number} to_x
-* @param {number} to_y
-* @param {number} [speed=15]
-* @param {function} [onEnd]
-* @param {boolean} [keepDirection=false]
-* @returns {boolean}
-*/
-function fastMoveTo(to_x, to_y, speed = 15, onEnd = null, keepDirection = false) {
-	this._preserveDirection = !!keepDirection;
-	const started = this.stopMove(to_x, to_y, speed || 15, false);
-	if (started) {
-		this.isFastMoving = true;
-		if (onEnd) this.walk.onEnd = onEnd;
-	} else if (onEnd) onEnd();
-	return started;
-}
-/**
-* Desktop AM_PREMOVE handler (Player.cpp:4078-4083).
-*
-* @param {number} x
-* @param {number} y
-*/
-function preMove(x, y) {
-	this.preMoveOn = true;
-	this.preMoveStartTick = Date.now();
-	this.preMoveDestX = x | 0;
-	this.preMoveDestY = y | 0;
-}
-/**
-* Queue a delayed hit impact (matches CGameActor::willBeAttackedList / AM_WILL_BE_ATTACKED).
-*
-* @param {object} msg
-*/
-function queueDamage(msg) {
-	this.damageQueue.push(msg);
-}
-/**
-* Process due damage impacts on the frame loop before movement/state processing
-* (matches CGameActor::ProcessDamageMessages + AM_ATTACKED* in GameObject.cpp:1745-2025).
-*/
-function processDamageMessages() {
-	const queue = this.damageQueue;
-	if (!queue || queue.length === 0) return;
-	const now = Date.now();
-	for (let i = 0; i < queue.length;) {
-		const msg = queue[i];
-		if (now >= msg.time) {
-			queue.splice(i, 1);
-			if (typeof msg.onImpact === "function") msg.onImpact();
-			const hasKnockback = typeof msg.cellX === "number" && typeof msg.cellY === "number" && msg.cellX >= 0 && msg.cellY >= 0;
-			const isPC = this.objecttype === this.constructor.TYPE_PC || this.objecttype === this.constructor.TYPE_DISGUISED;
-			const isAttacking = this.action === this.ACTION.ATTACK || this.action === this.ACTION.ATTACK1 || this.action === this.ACTION.ATTACK2 || this.action === this.ACTION.ATTACK3;
-			if (msg.damage > 0 && !msg.isEndure && this.action !== this.ACTION.DIE && !(isPC && isAttacking)) {
-				this.damageDestX = hasKnockback ? msg.cellX : this.position[0];
-				this.damageDestY = hasKnockback ? msg.cellY : this.position[1];
-				this._knockbackDestX = null;
-				this._knockbackDestY = null;
-				const opt = {};
-				if (typeof msg.attackedMT === "number" && msg.attackedMT > 0) opt.speed = Math.max(24, msg.attackedMT / 4);
-				this.setState(this.ACTION.HURT, true, opt);
-			} else if (hasKnockback) {
-				if (this.action === this.ACTION.HURT) {
-					this.damageDestX = msg.cellX;
-					this.damageDestY = msg.cellY;
-					this.damageStartTick = now;
-				} else {
-					if (this.action === this.ACTION.WALK && !this.isFastMoving) {
-						this.resetRoute();
-						this.setState(this.ACTION.IDLE, false);
-					}
-					this._knockbackDestX = msg.cellX;
-					this._knockbackDestY = msg.cellY;
-					this._knockbackStartTick = now;
-				}
-			}
-		} else ++i;
-	}
-}
-/**
-* Process walking and ST_DAMAGE interpolation each frame
-* (matches CPlayer::OnProcess preMoveOn + CGameActor::ProcessState ST_MOVE & ST_DAMAGE).
-*/
-function walkProcess() {
-	if (this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG || this.objecttype === this.constructor.TYPE_CART) return;
-	const now = Date.now();
-	const serverTime = SessionStorage_default.getServerTime(now);
-	const walk = this.walk;
-	const pos = this.position;
-	if (this === SessionStorage_default.Entity && this.preMoveOn) {
-		if (now > ((SessionStorage_default.ping && SessionStorage_default.ping.averagePing ? SessionStorage_default.ping.averagePing : 0) >> 1) + this.preMoveStartTick) {
-			this.preMoveOn = false;
-			const sub = worldToSubcell(pos[0], pos[1]);
-			if (this.findRoute(sub.col, sub.row, sub.subX, sub.subY, this.preMoveDestX, this.preMoveDestY, walk.speed, serverTime)) {
-				this.setState(this.ACTION.WALK, true);
-				walk.pathStartCell = 0;
-			}
-		}
-	}
-	if (typeof this._knockbackDestX === "number" && typeof this._knockbackDestY === "number" && isFinite(this._knockbackDestX) && isFinite(this._knockbackDestY)) {
-		const remaining = this._knockbackStartTick - now + 200;
-		const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
-		if (remaining > 0 && elapsed > 0) {
-			const ratio = Math.min(elapsed / remaining, 1);
-			pos[0] += (this._knockbackDestX - pos[0]) * ratio;
-			pos[1] += (this._knockbackDestY - pos[1]) * ratio;
-			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
-		} else if (remaining <= 0) {
-			pos[0] = this._knockbackDestX;
-			pos[1] = this._knockbackDestY;
-			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
-			walk.lastPos.set(pos);
-			this._knockbackDestX = null;
-			this._knockbackDestY = null;
-			if (this.action !== this.ACTION.WALK && this.action !== this.ACTION.DIE) this.registerPos();
-		}
-	}
-	if (this.action === this.ACTION.HURT) {
-		const hasDest = typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY);
-		if (hasDest) {
-			const remaining = this.damageStartTick - now + 200;
-			const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
-			if (remaining > 0 && elapsed > 0) {
-				const ratio = Math.min(elapsed / remaining, 1);
-				pos[0] += (this.damageDestX - pos[0]) * ratio;
-				pos[1] += (this.damageDestY - pos[1]) * ratio;
-				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
-			}
-		}
-		if (!this.animation.play) {
-			if (hasDest) {
-				pos[0] = this.damageDestX;
-				pos[1] = this.damageDestY;
-				pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
-			}
-			this.setState(this.ACTION.IDLE, true);
-		}
-		this.lastProcessStateTime = now;
-		walk.lastServerTime = serverTime;
-		return;
-	}
-	if ((this.action === this.ACTION.WALK || this.isFastMoving) && walk.count >= 2 && walk.ticks[0] !== 0) {
-		const oldX = pos[0];
-		const oldY = pos[1];
-		const pt = nextPoint(walk, serverTime);
-		walk.pathStartCell = pt.index;
-		const lastServer = walk.lastServerTime || serverTime;
-		const dtNext = Math.max(0, pt.nextTick - lastServer | 0);
-		const dtNow = Math.max(0, serverTime - lastServer | 0);
-		if (dtNext > 0 && dtNow > 0) {
-			const ratio = Math.min(dtNow / dtNext, 1);
-			pos[0] = oldX + (pt.x - oldX) * ratio;
-			pos[1] = oldY + (pt.y - oldY) * ratio;
-		}
-		if (!this.isNeverAnimation) {
-			if (!this._preserveDirection && (pos[0] !== oldX || pos[1] !== oldY)) this.direction = quantizeDir(offsetToFloatDir(pos[0] - oldX, pos[1] - oldY));
-			const stepDist = Math.hypot(pos[0] - oldX, pos[1] - oldY);
-			walk.dist += stepDist;
-		}
-		walk.lastPos[0] = pos[0];
-		walk.lastPos[1] = pos[1];
-		walk.index = pt.index >= 0 ? (pt.index + 1) * 2 : walk.total;
-		walk.prevTick = now;
-		if (pt.index !== -1 || (serverTime - pt.nextTick | 0) < 0) {
-			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
-			this.lastProcessStateTime = now;
-			walk.lastServerTime = serverTime;
-			return;
-		}
-		pos[0] = pt.x;
-		pos[1] = pt.y;
-		pos[2] = Altitude.getCellHeight(pt.x, pt.y);
-		walk.lastPos.set(pos);
-		this.isNeverAnimation = false;
-		this.isMotionFreezed = false;
-		this.isFastMoving = false;
-		this._fastMoveTrail = false;
-		this._preserveDirection = false;
-		this.isAsuraAttack = false;
-		this.setState(this.ACTION.IDLE, true);
-		this.onWalkEnd();
-		if (walk.onEnd) {
-			const cb = walk.onEnd;
-			walk.onEnd = null;
-			cb();
-		}
-		this.resetRoute();
-		this.lastProcessStateTime = now;
-		walk.lastServerTime = serverTime;
-		return;
-	}
-	this.lastProcessStateTime = now;
-	walk.lastServerTime = serverTime;
-}
-/**
-* Trigger companion attack lunge/dive (matches CMsgEffect::SendMsg(AM_REQ_ATTACK) in MsgEffect.cpp:1642-1658).
-*
-* @param {number} targetX Target cell X
-* @param {number} targetY Target cell Y
-* @param {number} [targetZ] Target world height (optional)
-*/
-function triggerCompanionAttack(targetX, targetY, targetZ) {
-	if (this.objecttype === this.constructor.TYPE_FALCON) {
-		const tz = typeof targetZ === "number" ? targetZ : Altitude.getCellHeight(targetX, targetY);
-		this._velX = (targetX - this.position[0]) / 10;
-		this._velY = (targetY - this.position[1]) / 10;
-		this._velZ = (tz - this.position[2]) / 10;
-		this._activeMotion = 1;
-		this._motionInitialized = false;
-		this._attackTick = 0;
-		this._attackClimbing = false;
-	} else if (this.objecttype === this.constructor.TYPE_WUG) {
-		this._velX = (targetX - this.position[0]) / 10;
-		this._velY = (targetY - this.position[1]) / 10;
-		this._activeMotion = 1;
-		this._attackTick = 0;
-		this.setAction({
-			action: this.ACTION.ATTACK,
-			frame: 0,
-			repeat: false,
-			play: true,
-			next: false
-		});
-	}
-}
-/**
-* Update attached companion entities (Cart, Falcon/Owl/Windhawk Hawk, Wug/Baby Warg/Windhawk Wolf)
-* using exact desktop CMsgEffect::FollowOwner & OnProcess physics (normalized to 60Hz ticks).
-*
-* Scale conversion: desktop cellSize = 5.0 world units = 1.0 roBrowser map cell.
-*/
-function entitiesWalkProcess() {
-	if (!this.cart && !this.falcon && !this.wug) return;
-	const now = Date.now();
-	const dtTick = this._companionLastTick ? Math.min(Math.max((now - this._companionLastTick) / DESKTOP_EFFECT_TICK_MS, 0), 4) : 1;
-	this._companionLastTick = now;
-	const ownerX = this.position[0];
-	const ownerY = this.position[1];
-	const isOwnerHidden = !!this.hideEntity || !!(this._effectState & (StatusState_default.EffectState.INVISIBLE | StatusState_default.EffectState.HIDE | StatusState_default.EffectState.CLOAK));
-	if (this.cart) {
-		const cart = this.cart;
-		const retDist = 1;
-		const dx = cart.position[0] - ownerX;
-		const dy = cart.position[1] - ownerY;
-		const dist = Math.hypot(dx, dy);
-		if (dist > retDist) {
-			const factor = retDist / dist;
-			const newX = ownerX + dx * factor;
-			const newY = ownerY + dy * factor;
-			const deltaMove = Math.hypot(newX - cart.position[0], newY - cart.position[1]);
-			cart.position[0] = newX;
-			cart.position[1] = newY;
-			cart.position[2] = Altitude.getCellHeight(newX, newY);
-			if (cart.walk) cart.walk.dist += deltaMove;
-			cart.direction = quantizeDir(offsetToFloatDir(ownerX - newX, ownerY - newY));
-			if (cart.action !== cart.ACTION.WALK) cart.setAction({
-				action: cart.ACTION.WALK,
-				play: true,
-				repeat: true
-			});
-		} else if (cart.action !== cart.ACTION.IDLE) cart.setAction({
-			action: cart.ACTION.IDLE,
-			frame: cart.animation.frame,
-			play: false,
-			repeat: true
-		});
-		cart.effectColor.set(this.effectColor);
-		cart.hideEntity = isOwnerHidden;
-	}
-	if (this.falcon) {
-		const bird = this.falcon;
-		const birdX = bird.position[0];
-		const birdY = bird.position[1];
-		if (bird._activeMotion === 1) {
-			const toOwnerX = ownerX - birdX;
-			const toOwnerY = ownerY - birdY;
-			if (toOwnerX !== 0 || toOwnerY !== 0) bird.direction = (quantizeDir(offsetToFloatDir(toOwnerX, toOwnerY)) + 4) % 8;
-			else if (bird._velX !== 0 || bird._velY !== 0) bird.direction = quantizeDir(offsetToFloatDir(bird._velX, bird._velY));
-			if (bird.action !== bird.ACTION.WALK || bird.animation.play !== false) bird.setAction({
-				action: bird.ACTION.WALK,
-				frame: 0,
-				play: false,
-				repeat: false
-			});
-			bird.position[0] += bird._velX * dtTick;
-			bird.position[1] += bird._velY * dtTick;
-			if (bird._attackTick <= 10 || bird._attackTick >= 25) bird.position[2] += bird._velZ * dtTick;
-			if (!bird._attackClimbing && bird._attackTick >= 25) {
-				bird._attackClimbing = true;
-				bird._velZ *= -1.9;
-			}
-			bird._attackTick += dtTick;
-			if (bird._attackTick > 35) {
-				bird._activeMotion = 0;
-				bird._attackClimbing = false;
-				bird._motionInitialized = false;
-			}
-		} else {
-			const dist = Math.hypot(birdX - ownerX, birdY - ownerY);
-			let approach = false;
-			if (dist > 5 && !bird._motionInitialized) approach = true;
-			else if (dist <= 5 && !bird._motionInitialized) {
-				bird._motionInitialized = true;
-				approach = true;
-			}
-			if (approach) {
-				const step = Math.min(dtTick / 25, 1);
-				bird.position[0] += (ownerX - birdX) * step;
-				bird.position[1] += (ownerY - birdY) * step;
-				if (bird.action !== bird.ACTION.IDLE || bird.animation.play !== false || bird.animation.frame !== 8) bird.setAction({
-					action: bird.ACTION.IDLE,
-					frame: 8,
-					play: false,
-					repeat: true
-				});
-			} else {
-				if (dist > 2.4) {
-					const stepDist = Math.min(.2 * dtTick, dist);
-					bird.position[0] += (ownerX - birdX) / dist * stepDist;
-					bird.position[1] += (ownerY - birdY) / dist * stepDist;
-				} else if (dist > .6) {
-					const step = Math.min(dtTick / 20, 1);
-					bird.position[0] += (ownerX - birdX) * step;
-					bird.position[1] += (ownerY - birdY) * step;
-				}
-				if (bird.action !== bird.ACTION.IDLE || !bird.animation.play || bird.animation.speed !== BIRD_ANIM_SPEED_MS) bird.setAction({
-					action: bird.ACTION.IDLE,
-					frame: 0,
-					play: true,
-					repeat: true,
-					speed: BIRD_ANIM_SPEED_MS
-				});
-			}
-			bird.direction = quantizeDir(offsetToFloatDir(ownerX - bird.position[0], ownerY - bird.position[1]));
-			bird.position[2] = Altitude.getCellHeight(bird.position[0], bird.position[1]) + 5;
-		}
-		bird.effectColor[3] = this.effectColor[3];
-		bird.hideEntity = isOwnerHidden;
-	}
-	if (this.wug) {
-		const wug = this.wug;
-		const wugX = wug.position[0];
-		const wugY = wug.position[1];
-		if (wug._activeMotion === 1) {
-			const toOwnerX = ownerX - wugX;
-			const toOwnerY = ownerY - wugY;
-			if (toOwnerX !== 0 || toOwnerY !== 0) wug.direction = (quantizeDir(offsetToFloatDir(toOwnerX, toOwnerY)) + 4) % 8;
-			else if (wug._velX !== 0 || wug._velY !== 0) wug.direction = quantizeDir(offsetToFloatDir(wug._velX, wug._velY));
-			if (wug._attackTick < 8) {
-				const moveTicks = Math.min(dtTick, 8 - wug._attackTick);
-				wug.position[0] += wug._velX * moveTicks;
-				wug.position[1] += wug._velY * moveTicks;
-			}
-			wug._attackTick += dtTick;
-			if (!wug.animation.play || wug._attackTick >= WARG_ATTACK_FALLBACK_TICKS) wug._activeMotion = 0;
-		} else {
-			const dist = Math.hypot(wugX - ownerX, wugY - ownerY);
-			let desiredAction = wug.action;
-			if (dist > 3) {
-				const dx = wugX - ownerX;
-				const dy = wugY - ownerY;
-				const radius = dist - .14 * dtTick;
-				const scale = (radius <= 3 ? 2.98 : radius) / dist;
-				const newX = ownerX + dx * scale;
-				const newY = ownerY + dy * scale;
-				wug.walk.dist += Math.hypot(newX - wugX, newY - wugY);
-				wug.position[0] = newX;
-				wug.position[1] = newY;
-				if (this.action === this.ACTION.IDLE && dist < 3.2) desiredAction = wug.ACTION.IDLE;
-				else desiredAction = wug.ACTION.WALK;
-			} else if (this.action === this.ACTION.HURT) desiredAction = wug.ACTION.HURT;
-			else if (this.action === this.ACTION.DIE) desiredAction = wug.ACTION.DIE;
-			else if (this.action === this.ACTION.IDLE || dist <= 2.8) desiredAction = wug.ACTION.IDLE;
-			if (wug.action !== desiredAction) wug.setAction({
-				action: desiredAction,
-				frame: 0,
-				play: true,
-				repeat: desiredAction !== wug.ACTION.DIE
-			});
-			wug.direction = quantizeDir(offsetToFloatDir(ownerX - wug.position[0], ownerY - wug.position[1]));
-		}
-		wug.position[2] = Altitude.getCellHeight(wug.position[0], wug.position[1]);
-		wug.effectColor[3] = this.effectColor[3];
-		wug.hideEntity = isOwnerHidden;
-	}
-}
-/**
-* Reset active route state.
-*
-* @param {boolean} [keepDistance=false]
-*/
-function resetRoute(keepDistance) {
-	if (this.isFastMoving && this._bodyState !== StatusState_default.BodyState.STONE && this._bodyState !== StatusState_default.BodyState.FREEZE) this.isMotionFreezed = false;
-	this.isFastMoving = false;
-	this._fastMoveTrail = false;
-	this._preserveDirection = false;
-	this.isNeverAnimation = false;
-	this.walk.tick = 0;
-	this.walk.prevTick = 0;
-	if (!keepDistance) this.walk.dist = 0;
-	this.walk.path.fill(0);
-	this.walk.ticks.fill(0);
-	this.walk.lastPos[0] = 0;
-	this.walk.lastPos[1] = 0;
-	this.walk.lastPos[2] = 0;
-	this.walk.pathStartCell = 0;
-	if (this.walk.onEnd) {
-		const cb = this.walk.onEnd;
-		this.walk.onEnd = null;
-		cb();
-	}
-	this.walk.index = 0;
-	this.walk.total = 0;
-	this.walk.count = 0;
-}
-/**
-* Legacy helper kept for compatibility if external plugins invoke it.
-*/
-function walkToNonWalkableGround(from_x, from_y, to_x, to_y, range, isOverShoot, isAttacking) {
-	if ((this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG) && isAttacking) this.triggerCompanionAttack(to_x, to_y);
-}
-function distance(entity1, entity2) {
-	const x1 = entity1.position[0];
-	const y1 = entity1.position[1];
-	const x2 = entity2.position[0];
-	const y2 = entity2.position[1];
-	return Math.hypot(x2 - x1, y2 - y1);
-}
-/**
-* Initialize and export methods
-*/
-function Init$11() {
-	this.onWalkEnd = function onWalkEnd() {};
-	this._preserveDirection = false;
-	this.isFastMoving = false;
-	this._fastMoveTrail = false;
-	this._enableTrail = false;
-	this.lastProcessStateTime = 0;
-	this.standTick = Date.now() - 1200;
-	this.preMoveOn = false;
-	this.preMoveStartTick = 0;
-	this.preMoveDestX = -1;
-	this.preMoveDestY = -1;
-	this.damageQueue = [];
-	this._knockbackDestX = null;
-	this._knockbackDestY = null;
-	this._knockbackStartTick = 0;
-	this._companionLastTick = 0;
-	this._activeMotion = 0;
-	this._motionInitialized = false;
-	this._attackTick = 0;
-	this._attackClimbing = false;
-	this._velX = 0;
-	this._velY = 0;
-	this._velZ = 0;
-	this.walk = new WalkStructure();
-	this.findRoute = findRoute;
-	this.walkTo = walkTo;
-	this.stopMove = stopMove;
-	this.fastMove = fastMove;
-	this.fastMoveTo = fastMoveTo;
-	this.preMove = preMove;
-	this.walkToNonWalkableGround = walkToNonWalkableGround;
-	this.walkProcess = walkProcess;
-	this.entitiesWalkProcess = entitiesWalkProcess;
-	this.triggerCompanionAttack = triggerCompanionAttack;
-	this.queueDamage = queueDamage;
-	this.processDamageMessages = processDamageMessages;
-	this.registerPos = registerPos$1;
-	this.unregisterPos = unregisterPos$1;
-	this.resetRoute = resetRoute;
-	this.distance = distance;
-}
-var DIAGONAL_FACTOR, DESKTOP_EFFECT_TICK_MS, BIRD_ANIM_SPEED_MS, WARG_ATTACK_FALLBACK_TICKS, _subcellScratch, _nextPointScratch;
-var init_EntityWalk = __esmMin((() => {
-	init_PathFinding();
-	init_Altitude$1();
-	init_SessionStorage();
-	init_StatusState();
-	DIAGONAL_FACTOR = 1.414;
-	DESKTOP_EFFECT_TICK_MS = 16;
-	BIRD_ANIM_SPEED_MS = 96;
-	WARG_ATTACK_FALLBACK_TICKS = 120;
-	_subcellScratch = {
-		col: 0,
-		row: 0,
-		subX: 8,
-		subY: 8
-	};
-	_nextPointScratch = {
-		index: -1,
-		nextTick: 0,
-		x: 0,
-		y: 0
-	};
-}));
-// src/Engine/MapEngine/MovementController.js
-/**
-* Register a callback returning true if a movement-blocking menu window is open
-* (Laphine Synthesis, Laphine Upgrade, Item Reform, Enchant, Rune System — matches CGameMode::IsMenuWindowOpen).
-*
-* @param {function(): boolean} fn
-*/
-function setMenuWindowCheck(fn) {
-	_menuWindowCheck = fn;
-}
-/**
-* Check if any movement-blocking menu window is open.
-*
-* @returns {boolean}
-*/
-function isMenuWindowOpen() {
-	return typeof _menuWindowCheck === "function" ? !!_menuWindowCheck() : false;
-}
-/**
-* Set or clear the noMove lock (matches CGameMode::noMove / noMoveStartTick).
-*
-* @param {boolean} locked
-* @param {number} [now=Date.now()]
-*/
-function setNoMove(locked, now = Date.now()) {
-	SessionStorage_default.noMove = !!locked;
-	if (locked) SessionStorage_default.noMoveStartTick = now;
-}
-/**
-* Clear stale noMove lock after 5000ms on mouse press (matches GameMode.cpp:9973).
-*
-* @param {number} [now=Date.now()]
-*/
-function checkNoMoveTimeout(now = Date.now()) {
-	if (SessionStorage_default.noMove && now > SessionStorage_default.noMoveStartTick + NO_MOVE_TIMEOUT_MS) SessionStorage_default.noMove = false;
-}
-/**
-* Check if a cell is walkable (not blocked and not cliff).
-*
-* @param {number} x
-* @param {number} y
-* @returns {boolean}
-*/
-function isWalkableCell(x, y) {
-	return !!(Altitude.getCellType(x | 0, y | 0) & Altitude.TYPE.WALKABLE);
-}
-/**
-* Check if a target cell is directly valid for walking (matches CGameMode::IsValidCell).
-*
-* @param {object} player
-* @param {number} x
-* @param {number} y
-* @returns {boolean}
-*/
-function isValidMoveCell(player, x, y) {
-	const tx = x | 0;
-	const ty = y | 0;
-	if (!isWalkableCell(tx, ty)) return false;
-	if (player.walk && tx === player.walk.destCellX && ty === player.walk.destCellY) return false;
-	const sub = worldToSubcell(player.position[0], player.position[1]);
-	return PathFinding_default.canFindPath(sub.col, sub.row, tx, ty) && !EntityManager.isRegisterCell(tx, ty);
-}
-/**
-* Walk back along the line from clicked `(x, y)` toward the player checking the
-* 9-cell neighborhood at each step for the closest walkable, unregistered, reachable cell
-* (matches CGameMode::GetClosestValidCell in ClientMessenger.cpp:4046-4098).
-*
-* @param {object} player
-* @param {number} x
-* @param {number} y
-* @param {Array<number>} out [x, y]
-* @returns {boolean}
-*/
-function getClosestValidCell(player, x, y, out) {
-	const tx = x | 0;
-	const ty = y | 0;
-	const sub = worldToSubcell(player.position[0], player.position[1]);
-	const col = sub.col;
-	const row = sub.row;
-	const deltaX = col - tx;
-	const deltaY = row - ty;
-	if (Math.abs(deltaX) >= Math.abs(deltaY)) {
-		if (deltaX === 0) return false;
-		const step = deltaX > 0 ? 1 : -1;
-		for (let cellX = tx; cellX !== col; cellX += step) {
-			const cellY = Math.trunc((cellX - tx) * deltaY / deltaX) + ty;
-			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
-				const cx = cellX + CLOSEST_OFFSETS[i][0];
-				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
-					if (cx === col && cy === row) return false;
-					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
-						out[0] = cx;
-						out[1] = cy;
-						return true;
-					}
-				}
-			}
-		}
-	} else {
-		if (deltaY === 0) return false;
-		const step = deltaY > 0 ? 1 : -1;
-		for (let cellY = ty; cellY !== row; cellY += step) {
-			const cellX = Math.trunc((cellY - ty) * deltaX / deltaY) + tx;
-			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
-				const cx = cellX + CLOSEST_OFFSETS[i][0];
-				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
-					if (cx === col && cy === row) return false;
-					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
-						out[0] = cx;
-						out[1] = cy;
-						return true;
-					}
-				}
-			}
-		}
-	}
-	return false;
-}
-/**
-* Resolve a ground click `(x, y)` to a valid destination cell (matches GameMode.cpp:9608-9628).
-*
-* @param {object} player
-* @param {number} x
-* @param {number} y
-* @param {Array<number>} out
-* @returns {boolean}
-*/
-function resolveGroundClickCell(player, x, y, out) {
-	const tx = x | 0;
-	const ty = y | 0;
-	if (isValidMoveCell(player, tx, ty)) {
-		out[0] = tx;
-		out[1] = ty;
-		return true;
-	}
-	return getClosestValidCell(player, tx, ty, out);
-}
-/**
-* Low-level move packet sender with 350ms standTick throttle and IsMenuWindowOpen guard
-* (matches CPlayer::SendMsg(AM_REQ_MOVE_PRIMITIVE) -> CGameMode::SendMsg(MM_REQUEST_MOVE)).
-*
-* @param {number} x
-* @param {number} y
-* @param {number} [now=Date.now()]
-* @returns {boolean} True if packet was sent
-*/
-function requestMovePrimitive(x, y, now = Date.now()) {
-	const player = SessionStorage_default.Entity;
-	if (!player || player.action === player.ACTION.DIE) return false;
-	if (isMenuWindowOpen()) return false;
-	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) return false;
-	player.standTick = now;
-	const tx = x | 0;
-	const ty = y | 0;
-	_lastRequestedDestX = tx;
-	_lastRequestedDestY = ty;
-	let pkt;
-	if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
-	else pkt = new PACKET.CZ.REQUEST_MOVE();
-	pkt.dest[0] = tx;
-	pkt.dest[1] = ty;
-	Network.sendPacket(pkt);
-	return true;
-}
-/**
-* Clear any queued post-walk action and its associated destination.
-*/
-function clearMoveAction() {
-	SessionStorage_default.moveAction = null;
-	_moveActionDestX = -1;
-	_moveActionDestY = -1;
-}
-/**
-* Reset tracked move/action state on map change.
-*/
-function resetMoveState() {
-	_lastRequestedDestX = -1;
-	_lastRequestedDestY = -1;
-	clearMoveAction();
-}
-/**
-* Check whether `(tx, ty)` matches the player's currently active or most recently
-* requested walk destination.
-*
-* @param {object} player
-* @param {number} tx
-* @param {number} ty
-* @returns {boolean}
-*/
-function isSamePendingWalk(player, tx, ty) {
-	if (player.walk && player.walk.count > 1 && player.walk.destCellX === tx && player.walk.destCellY === ty) return true;
-	return _lastRequestedDestX === tx && _lastRequestedDestY === ty;
-}
-/**
-* Request an approach walk tied to a post-walk action packet (pickup, attack, skill).
-* - If blocked (dead / menu open): clears any queued action and returns false.
-* - If throttled within 350ms: preserves/updates the queued action when targeting the
-*   same pending or active walk destination (e.g. double-clicking a drop); otherwise
-*   clears any stale action and returns false.
-* - If accepted: sends the move packet and binds the action to `(tx, ty)`.
-*
-* @param {number} x
-* @param {number} y
-* @param {object} actionPkt
-* @param {number} [now=Date.now()]
-* @returns {boolean} True if the action is queued for the active/new walk
-*/
-function requestMoveWithAction(x, y, actionPkt, now = Date.now()) {
-	const player = SessionStorage_default.Entity;
-	if (!player || player.action === player.ACTION.DIE || isMenuWindowOpen()) {
-		clearMoveAction();
-		return false;
-	}
-	const tx = x | 0;
-	const ty = y | 0;
-	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) {
-		if (isSamePendingWalk(player, tx, ty)) {
-			SessionStorage_default.moveAction = actionPkt;
-			_moveActionDestX = tx;
-			_moveActionDestY = ty;
-			return true;
-		}
-		clearMoveAction();
-		return false;
-	}
-	if (requestMovePrimitive(tx, ty, now)) {
-		SessionStorage_default.moveAction = actionPkt;
-		_moveActionDestX = tx;
-		_moveActionDestY = ty;
-		return true;
-	}
-	clearMoveAction();
-	return false;
-}
-/**
-* Check whether the completed walk matches the destination of the queued `Session.moveAction`.
-* Returns true for legacy/mobile callers that assign `Session.moveAction` directly without a destination.
-*
-* @param {object} player
-* @returns {boolean}
-*/
-function isMoveActionReady(player) {
-	if (!SessionStorage_default.moveAction) return false;
-	if (_moveActionDestX < 0 || _moveActionDestY < 0) return true;
-	if (!player || !player.position) return false;
-	const curX = Math.round(player.position[0]);
-	const curY = Math.round(player.position[1]);
-	if (curX === _moveActionDestX && curY === _moveActionDestY) return true;
-	return !!(player.walk && player.walk.destCellX === _moveActionDestX && player.walk.destCellY === _moveActionDestY);
-}
-/**
-* Player-initiated move request with attack cancel and special-state pre-engage deferral
-* (matches CPlayer::SendMsg(AM_REQ_MOVE) in Player.cpp:3987-4001).
-*
-* @param {number} x
-* @param {number} y
-* @param {number} [now=Date.now()]
-* @returns {boolean} True if sent immediately, false if deferred or blocked
-*/
-function requestMove(x, y, now = Date.now()) {
-	const player = SessionStorage_default.Entity;
-	if (!player || player.action === player.ACTION.DIE) return false;
-	clearMoveAction();
-	if (typeof player.isSpecialState === "function" && player.isSpecialState()) {
-		player.isPreengageMove = true;
-		player.preengageX = x | 0;
-		player.preengageY = y | 0;
-		return false;
-	}
-	player.isPreengageMove = false;
-	player.preengageX = -1;
-	player.preengageY = -1;
-	return requestMovePrimitive(x, y, now);
-}
-var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionDestX, _moveActionDestY, MovementController_default;
-var init_MovementController = __esmMin((() => {
-	init_SessionStorage();
-	init_NetworkManager();
-	init_PacketStructure();
-	init_PacketVerManager();
-	init_Altitude$1();
-	init_EntityManager();
-	init_PathFinding();
-	init_EntityWalk();
-	CLOSEST_OFFSETS = [
-		[0, 0],
-		[1, 0],
-		[1, 1],
-		[1, -1],
-		[-1, 0],
-		[-1, 1],
-		[-1, -1],
-		[0, 1],
-		[0, -1]
-	];
-	MOVE_THROTTLE_MS = 350;
-	HOLD_MOVE_INTERVAL_MS = 600;
-	NO_MOVE_TIMEOUT_MS = 5e3;
-	_menuWindowCheck = null;
-	_lastRequestedDestX = -1;
-	_lastRequestedDestY = -1;
-	_moveActionDestX = -1;
-	_moveActionDestY = -1;
-	MovementController_default = {
-		MOVE_THROTTLE_MS,
-		HOLD_MOVE_INTERVAL_MS,
-		NO_MOVE_TIMEOUT_MS,
-		setMenuWindowCheck,
-		isMenuWindowOpen,
-		setNoMove,
-		checkNoMoveTimeout,
-		isWalkableCell,
-		isValidMoveCell,
-		getClosestValidCell,
-		resolveGroundClickCell,
-		requestMovePrimitive,
-		requestMoveWithAction,
-		clearMoveAction,
-		resetMoveState,
-		isMoveActionReady,
-		requestMove
-	};
-}));
 // src/Controls/EntityControl.js
 /**
 * Export
@@ -332732,6 +332756,7 @@ var init_EntityControl = __esmMin((() => {
 					return true;
 				}
 				case Entity.TYPE_PC:
+					MovementController_default.clearMoveAction();
 					if (SessionStorage_default.captchaGetIdOnEntityClick) CaptchaSelector_default.addPlayer(this.GID);
 					return true;
 			}
@@ -332770,8 +332795,12 @@ var init_EntityControl = __esmMin((() => {
 					if (!SessionStorage_default.TouchTargeting && !SessionStorage_default.autoFollow) {
 						const out = [];
 						const count = PathFinding_default.search(main.position[0] | 0, main.position[1] | 0, this.position[0] | 0, this.position[1] | 0, main.attack_range + 1, out);
-						if (!count) return true;
+						if (!count) {
+							MovementController_default.clearMoveAction();
+							return true;
+						}
 						if (main.isOverWeight) {
+							MovementController_default.clearMoveAction();
 							ChatBox_default.addText(DB.getMessage(243), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 							return true;
 						}
@@ -332786,7 +332815,7 @@ var init_EntityControl = __esmMin((() => {
 							return true;
 						}
 						MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
-					}
+					} else MovementController_default.clearMoveAction();
 					return true;
 			}
 			return false;
@@ -341276,14 +341305,17 @@ function attackTargeted() {
 		pkt.action = 7;
 		pkt.targetGID = entityFocus.GID;
 		if (count < 2) {
+			MovementController_default.clearMoveAction();
 			Network.sendPacket(pkt);
 			return true;
 		}
-		SessionStorage_default.moveAction = pkt;
+		const destX = out[(count - 1) * 2 + 0];
+		const destY = out[(count - 1) * 2 + 1];
+		MovementController_default.setMoveAction(pkt, destX, destY);
 		if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
 		else pkt = new PACKET.CZ.REQUEST_MOVE();
-		pkt.dest[0] = out[(count - 1) * 2 + 0];
-		pkt.dest[1] = out[(count - 1) * 2 + 1];
+		pkt.dest[0] = destX;
+		pkt.dest[1] = destY;
 		Network.sendPacket(pkt);
 	}
 }
@@ -341548,6 +341580,7 @@ var init_MobileUI = __esmMin((() => {
 	init_GUIComponent();
 	init_Preferences$1();
 	init_SessionStorage();
+	init_MovementController();
 	init_Renderer();
 	init_PacketVerManager();
 	init_PacketStructure();
@@ -359110,6 +359143,24 @@ function onIncreaseSkill(SKID) {
 	Network.sendPacket(pkt);
 }
 /**
+* Clear a pending moveAction only when it belongs to the same caster.
+* Player casts clear the player's queued approach; companion casts only clear
+* a pending action belonging to that same companion without cancelling the player's walk action.
+*
+* @param {boolean} isHomun
+* @param {boolean} isMerc
+*/
+function clearPendingMoveActionForCaster(isHomun, isMerc) {
+	if (!isHomun && !isMerc) {
+		MovementController_default.clearMoveAction();
+		return;
+	}
+	const pending = SessionStorage_default.moveAction;
+	if (!pending || typeof pending.SKID !== "number") return;
+	if (isHomun && pending.SKID >= SkillConst_default.HOMUN_BEGIN && pending.SKID <= SkillConst_default.HOMUN_LAST) MovementController_default.clearMoveAction();
+	else if (isMerc && pending.SKID >= SkillConst_default.MERCENARY_BEGIN && pending.SKID <= SkillConst_default.MERCENARY_LAST) MovementController_default.clearMoveAction();
+}
+/**
 * Cast a skill on someone
 *
 * @param {number} skill id
@@ -359143,7 +359194,7 @@ function onUseSkill(id, level, targetID) {
 	pkt.selectedLevel = level;
 	pkt.targetID = targetID || SessionStorage_default.Entity.GID;
 	if (count < 2 || target === entity) {
-		MovementController_default.clearMoveAction();
+		clearPendingMoveActionForCaster(isHomun, isMerc);
 		Network.sendPacket(pkt);
 		return;
 	}
@@ -359375,7 +359426,7 @@ var init_Skill = __esmMin((() => {
 		SessionStorage_default.Entity.lastSKID = id;
 		SessionStorage_default.Entity.lastSkLvl = level;
 		if (count < 2) {
-			MovementController_default.clearMoveAction();
+			clearPendingMoveActionForCaster(isHomun, isMerc);
 			Network.sendPacket(pkt);
 			return;
 		}

@@ -264392,6 +264392,16 @@ function setMoveAction(actionPkt, x = -1, y = -1, now = Date.now()) {
 	}
 }
 /**
+* Check whether an action packet belongs to a companion (homunculus or mercenary) skill.
+*
+* @param {object|null} [action=Session.moveAction]
+* @returns {boolean}
+*/
+function isCompanionMoveAction(action = SessionStorage_default.moveAction) {
+	if (!action || typeof action.SKID !== "number") return false;
+	return action.SKID >= SkillConst_default.HOMUN_BEGIN && action.SKID <= SkillConst_default.HOMUN_LAST || action.SKID >= SkillConst_default.MERCENARY_BEGIN && action.SKID <= SkillConst_default.MERCENARY_LAST;
+}
+/**
 * Clear any queued post-walk action and its associated destination.
 */
 function clearMoveAction() {
@@ -264401,6 +264411,13 @@ function clearMoveAction() {
 	_moveActionDestY = -1;
 	_moveActionTick = 0;
 	_moveActionArrivedTick = 0;
+}
+/**
+* Clear a queued post-walk action only when it belongs to the player, preserving
+* any queued homunculus or mercenary skill cast in `Session.moveAction`.
+*/
+function clearPlayerMoveAction() {
+	if (!isCompanionMoveAction(SessionStorage_default.moveAction)) clearMoveAction();
 }
 /**
 * Reset tracked move/action state on map change.
@@ -264486,7 +264503,7 @@ function isMoveActionReady(player) {
 * @returns {boolean}
 */
 function hasPendingMoveAction(player, now = Date.now()) {
-	if (!SessionStorage_default.moveAction) return false;
+	if (!SessionStorage_default.moveAction || isCompanionMoveAction(SessionStorage_default.moveAction)) return false;
 	if (!player || player.action === player.ACTION.DIE) {
 		clearMoveAction();
 		return false;
@@ -264529,7 +264546,7 @@ function hasPendingMoveAction(player, now = Date.now()) {
 function requestMove(x, y, now = Date.now()) {
 	const player = SessionStorage_default.Entity;
 	if (!player || player.action === player.ACTION.DIE) return false;
-	clearMoveAction();
+	clearPlayerMoveAction();
 	if (typeof player.isSpecialState === "function" && player.isSpecialState()) {
 		player.isPreengageMove = true;
 		player.preengageX = x | 0;
@@ -264550,6 +264567,7 @@ var init_MovementController = __esmMin((() => {
 	init_Altitude$1();
 	init_EntityManager();
 	init_PathFinding();
+	init_SkillConst();
 	init_EntityWalk();
 	CLOSEST_OFFSETS = [
 		[0, 0],
@@ -264590,7 +264608,9 @@ var init_MovementController = __esmMin((() => {
 		requestMovePrimitive,
 		requestMoveWithAction,
 		setMoveAction,
+		isCompanionMoveAction,
 		clearMoveAction,
+		clearPlayerMoveAction,
 		resetMoveState,
 		isMoveActionReady,
 		hasPendingMoveAction,
@@ -264664,7 +264684,7 @@ function attack() {
 	pkt.action = 7;
 	pkt.targetGID = entityFocus.GID;
 	if (count < Player.attack_range + 1) {
-		MovementController_default.clearMoveAction();
+		MovementController_default.clearPlayerMoveAction();
 		Network.sendPacket(pkt);
 		return true;
 	}
@@ -342156,7 +342176,7 @@ function attackTargeted() {
 		pkt.action = 7;
 		pkt.targetGID = entityFocus.GID;
 		if (count < 2) {
-			MovementController_default.clearMoveAction();
+			MovementController_default.clearPlayerMoveAction();
 			Network.sendPacket(pkt);
 			return true;
 		}
@@ -342349,7 +342369,7 @@ function moveCharacter(x, y, tileSize) {
 			else movePacket = new PACKET.CZ.REQUEST_MOVE();
 			movePacket.dest[0] = dest[0];
 			movePacket.dest[1] = dest[1];
-			MovementController_default.clearMoveAction();
+			MovementController_default.clearPlayerMoveAction();
 			Network.sendPacket(movePacket);
 		}
 	}
@@ -344781,7 +344801,7 @@ function onMouseDown(event) {
 						if (stop) return;
 					}
 				}
-				MovementController_default.clearMoveAction();
+				MovementController_default.clearPlayerMoveAction();
 				if (this.onRequestWalk) this.onRequestWalk();
 			}
 			break;
@@ -360006,7 +360026,7 @@ function onIncreaseSkill(SKID) {
 */
 function clearPendingMoveActionForCaster(isHomun, isMerc) {
 	if (!isHomun && !isMerc) {
-		MovementController_default.clearMoveAction();
+		MovementController_default.clearPlayerMoveAction();
 		return;
 	}
 	const pending = SessionStorage_default.moveAction;

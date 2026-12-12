@@ -331536,20 +331536,25 @@ function stopMove(x, y, customSpeed = 0, isForce = false) {
 	this.walk.destCellX = tx;
 	this.walk.destCellY = ty;
 	if (found) {
-		this.position[0] = tx;
-		this.position[1] = ty;
-		this.position[2] = Altitude.getCellHeight(tx, ty);
 		this.unregisterPos();
-		if (resetPosition) {
-			this.damageDestX = tx;
-			this.damageDestY = ty;
+		if (customSpeed === 0) {
+			this.position[0] = tx;
+			this.position[1] = ty;
+			this.position[2] = Altitude.getCellHeight(tx, ty);
+			if (resetPosition) {
+				this.damageDestX = tx;
+				this.damageDestY = ty;
+				this._knockbackDestX = null;
+				this._knockbackDestY = null;
+			}
+			this.setState(this.ACTION.WALK, resetPosition);
+			this.walk.pathStartCell = 0;
+			this.isNeverAnimation = true;
+		} else {
 			this._knockbackDestX = null;
 			this._knockbackDestY = null;
-		}
-		this.setState(this.ACTION.WALK, resetPosition);
-		this.walk.pathStartCell = 0;
-		if (customSpeed === 0) this.isNeverAnimation = true;
-		else {
+			this.setState(this.ACTION.WALK, false);
+			this.walk.pathStartCell = 0;
 			this.isNeverAnimation = false;
 			this.isMotionFreezed = true;
 		}
@@ -332173,10 +332178,13 @@ function getClosestValidCell(player, x, y, out) {
 			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
 				const cx = cellX + CLOSEST_OFFSETS[i][0];
 				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy) && PathFinding_default.canFindPath(col, row, cx, cy)) {
-					out[0] = cx;
-					out[1] = cy;
-					return true;
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
+					if (cx === col && cy === row) return false;
+					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
+						out[0] = cx;
+						out[1] = cy;
+						return true;
+					}
 				}
 			}
 		}
@@ -332188,10 +332196,13 @@ function getClosestValidCell(player, x, y, out) {
 			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
 				const cx = cellX + CLOSEST_OFFSETS[i][0];
 				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy) && PathFinding_default.canFindPath(col, row, cx, cy)) {
-					out[0] = cx;
-					out[1] = cy;
-					return true;
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
+					if (cx === col && cy === row) return false;
+					if (PathFinding_default.canFindPath(col, row, cx, cy)) {
+						out[0] = cx;
+						out[1] = cy;
+						return true;
+					}
 				}
 			}
 		}
@@ -332232,13 +332243,103 @@ function requestMovePrimitive(x, y, now = Date.now()) {
 	if (isMenuWindowOpen()) return false;
 	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) return false;
 	player.standTick = now;
+	const tx = x | 0;
+	const ty = y | 0;
+	_lastRequestedDestX = tx;
+	_lastRequestedDestY = ty;
 	let pkt;
 	if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
 	else pkt = new PACKET.CZ.REQUEST_MOVE();
-	pkt.dest[0] = x | 0;
-	pkt.dest[1] = y | 0;
+	pkt.dest[0] = tx;
+	pkt.dest[1] = ty;
 	Network.sendPacket(pkt);
 	return true;
+}
+/**
+* Clear any queued post-walk action and its associated destination.
+*/
+function clearMoveAction() {
+	SessionStorage_default.moveAction = null;
+	_moveActionDestX = -1;
+	_moveActionDestY = -1;
+}
+/**
+* Reset tracked move/action state on map change.
+*/
+function resetMoveState() {
+	_lastRequestedDestX = -1;
+	_lastRequestedDestY = -1;
+	clearMoveAction();
+}
+/**
+* Check whether `(tx, ty)` matches the player's currently active or most recently
+* requested walk destination.
+*
+* @param {object} player
+* @param {number} tx
+* @param {number} ty
+* @returns {boolean}
+*/
+function isSamePendingWalk(player, tx, ty) {
+	if (player.walk && player.walk.count > 1 && player.walk.destCellX === tx && player.walk.destCellY === ty) return true;
+	return _lastRequestedDestX === tx && _lastRequestedDestY === ty;
+}
+/**
+* Request an approach walk tied to a post-walk action packet (pickup, attack, skill).
+* - If blocked (dead / menu open): clears any queued action and returns false.
+* - If throttled within 350ms: preserves/updates the queued action when targeting the
+*   same pending or active walk destination (e.g. double-clicking a drop); otherwise
+*   clears any stale action and returns false.
+* - If accepted: sends the move packet and binds the action to `(tx, ty)`.
+*
+* @param {number} x
+* @param {number} y
+* @param {object} actionPkt
+* @param {number} [now=Date.now()]
+* @returns {boolean} True if the action is queued for the active/new walk
+*/
+function requestMoveWithAction(x, y, actionPkt, now = Date.now()) {
+	const player = SessionStorage_default.Entity;
+	if (!player || player.action === player.ACTION.DIE || isMenuWindowOpen()) {
+		clearMoveAction();
+		return false;
+	}
+	const tx = x | 0;
+	const ty = y | 0;
+	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) {
+		if (isSamePendingWalk(player, tx, ty)) {
+			SessionStorage_default.moveAction = actionPkt;
+			_moveActionDestX = tx;
+			_moveActionDestY = ty;
+			return true;
+		}
+		clearMoveAction();
+		return false;
+	}
+	if (requestMovePrimitive(tx, ty, now)) {
+		SessionStorage_default.moveAction = actionPkt;
+		_moveActionDestX = tx;
+		_moveActionDestY = ty;
+		return true;
+	}
+	clearMoveAction();
+	return false;
+}
+/**
+* Check whether the completed walk matches the destination of the queued `Session.moveAction`.
+* Returns true for legacy/mobile callers that assign `Session.moveAction` directly without a destination.
+*
+* @param {object} player
+* @returns {boolean}
+*/
+function isMoveActionReady(player) {
+	if (!SessionStorage_default.moveAction) return false;
+	if (_moveActionDestX < 0 || _moveActionDestY < 0) return true;
+	if (!player || !player.position) return false;
+	const curX = Math.round(player.position[0]);
+	const curY = Math.round(player.position[1]);
+	if (curX === _moveActionDestX && curY === _moveActionDestY) return true;
+	return !!(player.walk && player.walk.destCellX === _moveActionDestX && player.walk.destCellY === _moveActionDestY);
 }
 /**
 * Player-initiated move request with attack cancel and special-state pre-engage deferral
@@ -332252,7 +332353,7 @@ function requestMovePrimitive(x, y, now = Date.now()) {
 function requestMove(x, y, now = Date.now()) {
 	const player = SessionStorage_default.Entity;
 	if (!player || player.action === player.ACTION.DIE) return false;
-	SessionStorage_default.moveAction = null;
+	clearMoveAction();
 	if (typeof player.isSpecialState === "function" && player.isSpecialState()) {
 		player.isPreengageMove = true;
 		player.preengageX = x | 0;
@@ -332264,7 +332365,7 @@ function requestMove(x, y, now = Date.now()) {
 	player.preengageY = -1;
 	return requestMovePrimitive(x, y, now);
 }
-var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, _menuWindowCheck, MovementController_default;
+var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionDestX, _moveActionDestY, MovementController_default;
 var init_MovementController = __esmMin((() => {
 	init_SessionStorage();
 	init_NetworkManager();
@@ -332289,6 +332390,10 @@ var init_MovementController = __esmMin((() => {
 	HOLD_MOVE_INTERVAL_MS = 600;
 	NO_MOVE_TIMEOUT_MS = 5e3;
 	_menuWindowCheck = null;
+	_lastRequestedDestX = -1;
+	_lastRequestedDestY = -1;
+	_moveActionDestX = -1;
+	_moveActionDestY = -1;
 	MovementController_default = {
 		MOVE_THROTTLE_MS,
 		HOLD_MOVE_INTERVAL_MS,
@@ -332302,6 +332407,10 @@ var init_MovementController = __esmMin((() => {
 		getClosestValidCell,
 		resolveGroundClickCell,
 		requestMovePrimitive,
+		requestMoveWithAction,
+		clearMoveAction,
+		resetMoveState,
+		isMoveActionReady,
 		requestMove
 	};
 }));
@@ -332326,7 +332435,6 @@ var init_EntityControl = __esmMin((() => {
 	init_PathFinding();
 	init_DBManager();
 	init_KeyEventHandler();
-	init_MouseEventHandler();
 	init_Controls();
 	init_Camera();
 	init_SessionStorage();
@@ -332433,9 +332541,10 @@ var init_EntityControl = __esmMin((() => {
 					else pkt = new PACKET.CZ.ITEM_PICKUP();
 					pkt.ITAID = this.GID;
 					if (vec2$1.distance(SessionStorage_default.Entity.position, this.position) > 2) {
-						SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(Mouse.world.x, Mouse.world.y) ? pkt : null;
+						MovementController_default.requestMoveWithAction(Math.round(this.position[0]), Math.round(this.position[1]), pkt);
 						return true;
 					}
+					MovementController_default.clearMoveAction();
 					if (SessionStorage_default.Entity.lookTo(this.position[0], this.position[1])) {
 						const dirPkt = PacketVerManager_default.value >= 20180307 ? new PACKET.CZ.CHANGE_DIRECTION2() : new PACKET.CZ.CHANGE_DIRECTION();
 						dirPkt.headDir = SessionStorage_default.Entity.headDir;
@@ -332446,6 +332555,7 @@ var init_EntityControl = __esmMin((() => {
 					return true;
 				case Entity.TYPE_NPC:
 				case Entity.TYPE_NPC2:
+					MovementController_default.clearMoveAction();
 					if (!NpcBox_default.ui || !NpcBox_default.ui.is(":visible")) {
 						if ((SessionStorage_default.Entity.action === SessionStorage_default.Entity.ACTION.IDLE || SessionStorage_default.Entity.action === SessionStorage_default.Entity.ACTION.SIT) && SessionStorage_default.Entity.lookTo(this.position[0], this.position[1])) {
 							const dirPkt = PacketVerManager_default.value >= 20180307 ? new PACKET.CZ.CHANGE_DIRECTION2() : new PACKET.CZ.CHANGE_DIRECTION();
@@ -332461,6 +332571,7 @@ var init_EntityControl = __esmMin((() => {
 					}
 					return true;
 				case Entity.TYPE_WARP: {
+					MovementController_default.clearMoveAction();
 					const i = 1;
 					const out = [];
 					let j, x, y;
@@ -332522,11 +332633,12 @@ var init_EntityControl = __esmMin((() => {
 						pkt.action = 7;
 						pkt.targetGID = this.GID;
 						if (count < 2) {
+							MovementController_default.clearMoveAction();
 							main.faceTo(this.position[0], this.position[1]);
 							Network.sendPacket(pkt);
 							return true;
 						}
-						SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
+						MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
 					}
 					return true;
 			}
@@ -344558,7 +344670,6 @@ function onMouseDown(event) {
 				if (entityOver && entityOver != SessionStorage_default.Entity && entityOver.objecttype != Entity.TYPE_EFFECT && entityOver.objecttype != Entity.TYPE_TRAP) AIDriver.setmsg(SessionStorage_default.mercId, "3," + entityOver.GID);
 				else AIDriver.setmsg(SessionStorage_default.mercId, "1," + Mouse.world.x + "," + Mouse.world.y);
 			} else {
-				SessionStorage_default.moveAction = null;
 				SessionStorage_default.autoFollow = false;
 				_autoFollowTargetGID = -1;
 				_autoFollowLostTick = 0;
@@ -344579,6 +344690,7 @@ function onMouseDown(event) {
 						if (stop) return;
 					}
 				}
+				MovementController_default.clearMoveAction();
 				if (this.onRequestWalk) this.onRequestWalk();
 			}
 			break;
@@ -359827,10 +359939,12 @@ function onUseSkill(id, level, targetID) {
 	pkt.selectedLevel = level;
 	pkt.targetID = targetID || SessionStorage_default.Entity.GID;
 	if (count < 2 || target === entity) {
+		MovementController_default.clearMoveAction();
 		Network.sendPacket(pkt);
 		return;
 	}
 	if (isHomun) {
+		MovementController_default.clearMoveAction();
 		SessionStorage_default.moveAction = pkt;
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.homunId;
@@ -359838,13 +359952,14 @@ function onUseSkill(id, level, targetID) {
 		pkt.dest[1] = out[(count - 1) * 2 + 1];
 		Network.sendPacket(pkt);
 	} else if (isMerc) {
+		MovementController_default.clearMoveAction();
 		SessionStorage_default.moveAction = pkt;
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.mercId;
 		pkt.dest[0] = out[(count - 1) * 2 + 0];
 		pkt.dest[1] = out[(count - 1) * 2 + 1];
 		Network.sendPacket(pkt);
-	} else SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
+	} else MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
 }
 function onSpiritSphere(pkt) {
 	EffectManager.remove(null, pkt.AID, [
@@ -360056,10 +360171,12 @@ var init_Skill = __esmMin((() => {
 		SessionStorage_default.Entity.lastSKID = id;
 		SessionStorage_default.Entity.lastSkLvl = level;
 		if (count < 2) {
+			MovementController_default.clearMoveAction();
 			Network.sendPacket(pkt);
 			return;
 		}
 		if (isHomun) {
+			MovementController_default.clearMoveAction();
 			SessionStorage_default.moveAction = pkt;
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.homunId;
@@ -360067,13 +360184,14 @@ var init_Skill = __esmMin((() => {
 			pkt.dest[1] = out[(count - 1) * 2 + 1];
 			Network.sendPacket(pkt);
 		} else if (isMerc) {
+			MovementController_default.clearMoveAction();
 			SessionStorage_default.moveAction = pkt;
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.mercId;
 			pkt.dest[0] = out[(count - 1) * 2 + 0];
 			pkt.dest[1] = out[(count - 1) * 2 + 1];
 			Network.sendPacket(pkt);
-		} else SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
+		} else MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
 	};
 }));
 // src/Engine/MapEngine/ChatRoom.js
@@ -363709,6 +363827,7 @@ function onConnectionAccepted$2(pkt) {
 	SessionStorage_default.Entity.onPreengageMove = (x, y) => MovementController_default.requestMovePrimitive(x, y);
 	SessionStorage_default.Entity.standTick = Date.now() - 1200;
 	MovementController_default.setNoMove(false);
+	MovementController_default.resetMoveState();
 	if ("sex" in pkt && pkt.sex < 2) SessionStorage_default.Entity.sex = pkt.sex;
 	SessionStorage_default.petId = 0;
 	SessionStorage_default.hasParty = false;
@@ -363773,6 +363892,7 @@ function onMapChange(pkt) {
 		SessionStorage_default.Entity.standTick = Date.now() - 1200;
 		SessionStorage_default.Entity.onPreengageMove = (x, y) => MovementController_default.requestMovePrimitive(x, y);
 		MovementController_default.setNoMove(false);
+		MovementController_default.resetMoveState();
 		EntityManager.add(SessionStorage_default.Entity);
 		if (SessionStorage_default.Entity.effectState & StatusState_default.EffectState.FALCON) {
 			if (!SessionStorage_default.Entity.falcon) SessionStorage_default.Entity.falcon = new Entity();
@@ -364139,12 +364259,15 @@ function walkIntervalProcess(isInitialClick = false) {
 * If the character moved to attack, once it finished to move ask to attack
 */
 function onWalkEnd() {
-	if (SessionStorage_default.moveAction) Events.setTimeout(() => {
-		if (SessionStorage_default.moveAction) {
-			Network.sendPacket(SessionStorage_default.moveAction);
-			SessionStorage_default.moveAction = null;
-		}
-	}, 50);
+	if (MovementController_default.isMoveActionReady(SessionStorage_default.Entity)) {
+		const action = SessionStorage_default.moveAction;
+		Events.setTimeout(() => {
+			if (SessionStorage_default.moveAction === action) {
+				Network.sendPacket(action);
+				MovementController_default.clearMoveAction();
+			}
+		}, 50);
+	}
 }
 /**
 * Ask server to update status

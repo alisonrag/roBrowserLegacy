@@ -264532,10 +264532,13 @@ function requestMovePrimitive(x, y, now = Date.now()) {
 * @param {object|null} actionPkt
 * @param {number} [x=-1]
 * @param {number} [y=-1]
+* @param {number} [now=Date.now()]
 */
-function setMoveAction(actionPkt, x = -1, y = -1) {
+function setMoveAction(actionPkt, x = -1, y = -1, now = Date.now()) {
 	SessionStorage_default.moveAction = actionPkt || null;
 	_moveActionRef = SessionStorage_default.moveAction;
+	_moveActionTick = SessionStorage_default.moveAction ? now : 0;
+	_moveActionArrivedTick = 0;
 	if (SessionStorage_default.moveAction && typeof x === "number" && typeof y === "number" && x >= 0 && y >= 0) {
 		_moveActionDestX = x | 0;
 		_moveActionDestY = y | 0;
@@ -264554,6 +264557,8 @@ function clearMoveAction() {
 	_moveActionRef = null;
 	_moveActionDestX = -1;
 	_moveActionDestY = -1;
+	_moveActionTick = 0;
+	_moveActionArrivedTick = 0;
 }
 /**
 * Reset tracked move/action state on map change.
@@ -264600,14 +264605,14 @@ function requestMoveWithAction(x, y, actionPkt, now = Date.now()) {
 	const ty = y | 0;
 	if (now <= (typeof player.standTick === "number" ? player.standTick : 0) + MOVE_THROTTLE_MS) {
 		if (isSamePendingWalk(player, tx, ty)) {
-			setMoveAction(actionPkt, tx, ty);
+			setMoveAction(actionPkt, tx, ty, now);
 			return true;
 		}
 		clearMoveAction();
 		return false;
 	}
 	if (requestMovePrimitive(tx, ty, now)) {
-		setMoveAction(actionPkt, tx, ty);
+		setMoveAction(actionPkt, tx, ty, now);
 		return true;
 	}
 	clearMoveAction();
@@ -264628,6 +264633,47 @@ function isMoveActionReady(player) {
 	const curY = Math.round(player.position[1]);
 	if (curX === _moveActionDestX && curY === _moveActionDestY) return true;
 	return !!(player.walk && player.walk.destCellX === _moveActionDestX && player.walk.destCellY === _moveActionDestY);
+}
+/**
+* Check whether an explicit approach action (e.g., attack/pickup/skill) is actively pending
+* so background auto-follow timers yield instead of rerouting the player off the approach cell.
+* Clears stale actions when the approach is cancelled, rejected, or stopped off-target.
+*
+* @param {object} player
+* @param {number} [now=Date.now()]
+* @returns {boolean}
+*/
+function hasPendingMoveAction(player, now = Date.now()) {
+	if (!SessionStorage_default.moveAction) return false;
+	if (!player || player.action === player.ACTION.DIE) {
+		clearMoveAction();
+		return false;
+	}
+	const isTracked = _moveActionRef === SessionStorage_default.moveAction && _moveActionDestX >= 0 && _moveActionDestY >= 0;
+	if (!!(player.action === player.ACTION.WALK && player.walk && player.walk.count > 1)) {
+		if (!isTracked) return true;
+		if (player.walk.destCellX === _moveActionDestX && player.walk.destCellY === _moveActionDestY) {
+			_moveActionArrivedTick = 0;
+			return true;
+		}
+		if (now - _moveActionTick <= PENDING_MOVE_ACTION_GRACE_MS) return true;
+		clearMoveAction();
+		return false;
+	}
+	if (!isTracked) return false;
+	if (player.position) {
+		const curX = Math.round(player.position[0]);
+		const curY = Math.round(player.position[1]);
+		if (curX === _moveActionDestX && curY === _moveActionDestY) {
+			if (_moveActionArrivedTick === 0) _moveActionArrivedTick = now;
+			if (now - _moveActionArrivedTick <= MOVE_ACTION_ARRIVED_GRACE_MS) return true;
+			clearMoveAction();
+			return false;
+		}
+	}
+	if (now - _moveActionTick <= PENDING_MOVE_ACTION_GRACE_MS) return true;
+	clearMoveAction();
+	return false;
 }
 /**
 * Player-initiated move request with attack cancel and special-state pre-engage deferral
@@ -264653,7 +264699,7 @@ function requestMove(x, y, now = Date.now()) {
 	player.preengageY = -1;
 	return requestMovePrimitive(x, y, now);
 }
-var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionRef, _moveActionDestX, _moveActionDestY, MovementController_default;
+var CLOSEST_OFFSETS, MOVE_THROTTLE_MS, HOLD_MOVE_INTERVAL_MS, NO_MOVE_TIMEOUT_MS, PENDING_MOVE_ACTION_GRACE_MS, MOVE_ACTION_ARRIVED_GRACE_MS, _menuWindowCheck, _lastRequestedDestX, _lastRequestedDestY, _moveActionRef, _moveActionDestX, _moveActionDestY, _moveActionTick, _moveActionArrivedTick, MovementController_default;
 var init_MovementController = __esmMin((() => {
 	init_SessionStorage();
 	init_NetworkManager();
@@ -264677,12 +264723,16 @@ var init_MovementController = __esmMin((() => {
 	MOVE_THROTTLE_MS = 350;
 	HOLD_MOVE_INTERVAL_MS = 600;
 	NO_MOVE_TIMEOUT_MS = 5e3;
+	PENDING_MOVE_ACTION_GRACE_MS = 1e3;
+	MOVE_ACTION_ARRIVED_GRACE_MS = 250;
 	_menuWindowCheck = null;
 	_lastRequestedDestX = -1;
 	_lastRequestedDestY = -1;
 	_moveActionRef = null;
 	_moveActionDestX = -1;
 	_moveActionDestY = -1;
+	_moveActionTick = 0;
+	_moveActionArrivedTick = 0;
 	MovementController_default = {
 		MOVE_THROTTLE_MS,
 		HOLD_MOVE_INTERVAL_MS,
@@ -264701,6 +264751,7 @@ var init_MovementController = __esmMin((() => {
 		clearMoveAction,
 		resetMoveState,
 		isMoveActionReady,
+		hasPendingMoveAction,
 		requestMove
 	};
 }));
@@ -332779,8 +332830,12 @@ var init_EntityControl = __esmMin((() => {
 		static onMouseUp() {}
 		/**
 		* Focus the entity
+		*
+		* @param {object} [options]
+		* @param {boolean} [options.cancelMoveAction=false] Clear pending moveAction when focus consumes a manual click without attacking
 		*/
-		static onFocus() {
+		static onFocus(options) {
+			const cancelMoveAction = !!(options && options.cancelMoveAction);
 			const Entity = this.constructor;
 			const main = SessionStorage_default.Entity;
 			let pkt;
@@ -332826,7 +332881,7 @@ var init_EntityControl = __esmMin((() => {
 							return true;
 						}
 						MovementController_default.requestMoveWithAction(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1], pkt);
-					} else MovementController_default.clearMoveAction();
+					} else if (cancelMoveAction) MovementController_default.clearMoveAction();
 					return true;
 			}
 			return false;
@@ -341372,16 +341427,18 @@ function onAutoFollow$1() {
 	if (SessionStorage_default.autoFollow) {
 		const player = SessionStorage_default.Entity;
 		const target = SessionStorage_default.autoFollowTarget;
-		const dx = Math.abs(player.position[0] - target.position[0]);
-		const dy = Math.abs(player.position[1] - target.position[1]);
-		if (dx > 1 || dy > 1) {
-			const dest = [0, 0];
-			if (checkFreeCell(Math.round(target.position[0]), Math.round(target.position[1]), 1, dest)) {
-				let pkt;
-				if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
-				else pkt = new PACKET.CZ.REQUEST_MOVE();
-				pkt.dest = dest;
-				Network.sendPacket(pkt);
+		if (player && target && !MovementController_default.hasPendingMoveAction(player)) {
+			const dx = Math.abs(player.position[0] - target.position[0]);
+			const dy = Math.abs(player.position[1] - target.position[1]);
+			if (dx > 1 || dy > 1) {
+				const dest = [0, 0];
+				if (checkFreeCell(Math.round(target.position[0]), Math.round(target.position[1]), 1, dest)) {
+					let pkt;
+					if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.REQUEST_MOVE2();
+					else pkt = new PACKET.CZ.REQUEST_MOVE();
+					pkt.dest = dest;
+					Network.sendPacket(pkt);
+				}
 			}
 		}
 		Events.setTimeout(onAutoFollow$1, 500);
@@ -341507,6 +341564,7 @@ function moveCharacter(x, y, tileSize) {
 			else movePacket = new PACKET.CZ.REQUEST_MOVE();
 			movePacket.dest[0] = dest[0];
 			movePacket.dest[1] = dest[1];
+			MovementController_default.clearMoveAction();
 			Network.sendPacket(movePacket);
 		}
 	}
@@ -343933,7 +343991,7 @@ function onMouseDown(event) {
 					}
 					if (entityOver) {
 						stop = stop || entityOver.onMouseDown();
-						stop = stop || entityOver.onFocus();
+						stop = stop || entityOver.onFocus({ cancelMoveAction: true });
 						EntityManager.setFocusEntity(entityOver);
 						if (stop) return;
 					}
@@ -344091,7 +344149,7 @@ function onAutoFollow() {
 			pkt.dir = player.direction;
 			Network.sendPacket(pkt);
 		}
-	} else {
+	} else if (!MovementController_default.hasPendingMoveAction(player, now)) {
 		const dest = [0, 0];
 		if (MovementController_default.resolveGroundClickCell(player, targetX, targetY, dest)) MovementController_default.requestMove(dest[0], dest[1], now);
 	}

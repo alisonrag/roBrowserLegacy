@@ -331589,13 +331589,29 @@ function quantizeDir(floatDir) {
 	return Math.round(floatDir) % 8;
 }
 /**
+* Check whether this entity should reserve a cell in the stationary actor registry
+* (matches CGameActor::RegisterPos, CPlayer::RegisterPos no-op, and CNpc::RegisterPos exclusions).
+*
+* @param {object} entity
+* @returns {boolean}
+*/
+function isBlockingActor(entity) {
+	if (entity === SessionStorage_default.Entity || entity.GID === void 0 || entity.GID === null || entity.GID < 0) return false;
+	const Ctor = entity.constructor;
+	const type = entity.objecttype;
+	if (typeof type !== "number" || type < 0) return false;
+	if (Ctor.TYPE_ITEM !== void 0 && type === Ctor.TYPE_ITEM || Ctor.TYPE_ITEM2 !== void 0 && type === Ctor.TYPE_ITEM2 || Ctor.TYPE_SKILL !== void 0 && type === Ctor.TYPE_SKILL || Ctor.TYPE_CHAT !== void 0 && type === Ctor.TYPE_CHAT || Ctor.TYPE_PET !== void 0 && type === Ctor.TYPE_PET) return false;
+	if (entity._job === 45 || entity._job === 111 || entity._job === 139) return false;
+	return true;
+}
+/**
 * Register this actor's current cell in the stationary actor registry
-* (matches CGameActor::RegisterPos).
+* (matches CGameActor::RegisterPos; no-op for local player per CPlayer::RegisterPos).
 */
 function registerPos$1() {
+	if (!isBlockingActor(this)) return;
 	const Manager = this.constructor && this.constructor.Manager;
 	if (!Manager || typeof Manager.registerPos !== "function") return;
-	if (this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG || this.objecttype === this.constructor.TYPE_CART || this.objecttype === this.constructor.TYPE_EFFECT) return;
 	const sub = worldToSubcell(this.position[0], this.position[1]);
 	Manager.registerPos(this.GID, sub.col, sub.row);
 }
@@ -331692,6 +331708,8 @@ function walkTo(from_x, from_y, to_x, to_y, range, moveStartTime, moveEndTime, i
 	}
 	if (found) {
 		if (!hadRoute) this.walk.dist = 0;
+		this._knockbackDestX = null;
+		this._knockbackDestY = null;
 		this.isNeverAnimation = false;
 		this.isFastMoving = false;
 		this._fastMoveTrail = false;
@@ -331737,6 +331755,8 @@ function stopMove(x, y, customSpeed = 0, isForce = false) {
 		if (resetPosition) {
 			this.damageDestX = tx;
 			this.damageDestY = ty;
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
 		}
 		this.setState(this.ACTION.WALK, resetPosition);
 		this.walk.pathStartCell = 0;
@@ -331747,7 +331767,20 @@ function stopMove(x, y, customSpeed = 0, isForce = false) {
 		}
 		return true;
 	}
+	const inDamage = this.action === this.ACTION.HURT;
 	this.resetRoute();
+	if (resetPosition || !inDamage) {
+		this.position[0] = tx;
+		this.position[1] = ty;
+		this.position[2] = Altitude.getCellHeight(tx, ty);
+		this.walk.lastPos.set(this.position);
+		if (resetPosition) {
+			this.damageDestX = tx;
+			this.damageDestY = ty;
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
+		}
+	}
 	this.setState(this.ACTION.IDLE, resetPosition);
 	return false;
 }
@@ -331760,9 +331793,10 @@ function stopMove(x, y, customSpeed = 0, isForce = false) {
 function fastMove(x, y) {
 	if (this.objecttype === this.constructor.TYPE_PC) this._fastMoveTrail = true;
 	this.isFastMoving = true;
-	this.stopMove(x, y, 15, false);
-	this.animation.frame = 7;
-	this.isMotionFreezed = true;
+	if (this.stopMove(x, y, 15, false)) {
+		this.animation.frame = 7;
+		this.isMotionFreezed = true;
+	}
 }
 /**
 * Compatibility wrapper for fast relocation callers.
@@ -331816,20 +331850,30 @@ function processDamageMessages() {
 		if (now >= msg.time) {
 			queue.splice(i, 1);
 			if (typeof msg.onImpact === "function") msg.onImpact();
-			if (typeof msg.cellX === "number" && typeof msg.cellY === "number" && msg.cellX >= 0 && msg.cellY >= 0) {
-				this.damageDestX = msg.cellX;
-				this.damageDestY = msg.cellY;
-			} else {
-				this.damageDestX = this.position[0];
-				this.damageDestY = this.position[1];
-			}
-			if (msg.damage > 0 && !msg.isEndure && this.action !== this.ACTION.DIE) {
-				const isPC = this.objecttype === this.constructor.TYPE_PC || this.objecttype === this.constructor.TYPE_DISGUISED;
-				const isAttacking = this.action === this.ACTION.ATTACK || this.action === this.ACTION.ATTACK1 || this.action === this.ACTION.ATTACK2 || this.action === this.ACTION.ATTACK3;
-				if (!(isPC && isAttacking)) {
-					const opt = {};
-					if (typeof msg.attackedMT === "number" && msg.attackedMT > 0) opt.speed = Math.max(24, msg.attackedMT / 4);
-					this.setState(this.ACTION.HURT, true, opt);
+			const hasKnockback = typeof msg.cellX === "number" && typeof msg.cellY === "number" && msg.cellX >= 0 && msg.cellY >= 0;
+			const isPC = this.objecttype === this.constructor.TYPE_PC || this.objecttype === this.constructor.TYPE_DISGUISED;
+			const isAttacking = this.action === this.ACTION.ATTACK || this.action === this.ACTION.ATTACK1 || this.action === this.ACTION.ATTACK2 || this.action === this.ACTION.ATTACK3;
+			if (msg.damage > 0 && !msg.isEndure && this.action !== this.ACTION.DIE && !(isPC && isAttacking)) {
+				this.damageDestX = hasKnockback ? msg.cellX : this.position[0];
+				this.damageDestY = hasKnockback ? msg.cellY : this.position[1];
+				this._knockbackDestX = null;
+				this._knockbackDestY = null;
+				const opt = {};
+				if (typeof msg.attackedMT === "number" && msg.attackedMT > 0) opt.speed = Math.max(24, msg.attackedMT / 4);
+				this.setState(this.ACTION.HURT, true, opt);
+			} else if (hasKnockback) {
+				if (this.action === this.ACTION.HURT) {
+					this.damageDestX = msg.cellX;
+					this.damageDestY = msg.cellY;
+					this.damageStartTick = now;
+				} else {
+					if (this.action === this.ACTION.WALK && !this.isFastMoving) {
+						this.resetRoute();
+						this.setState(this.ACTION.IDLE, false);
+					}
+					this._knockbackDestX = msg.cellX;
+					this._knockbackDestY = msg.cellY;
+					this._knockbackStartTick = now;
 				}
 			}
 		} else ++i;
@@ -331853,6 +331897,24 @@ function walkProcess() {
 				this.setState(this.ACTION.WALK, true);
 				walk.pathStartCell = 0;
 			}
+		}
+	}
+	if (typeof this._knockbackDestX === "number" && typeof this._knockbackDestY === "number" && isFinite(this._knockbackDestX) && isFinite(this._knockbackDestY)) {
+		const remaining = this._knockbackStartTick - now + 200;
+		const elapsed = this.lastProcessStateTime ? Math.max(0, now - this.lastProcessStateTime) : 0;
+		if (remaining > 0 && elapsed > 0) {
+			const ratio = Math.min(elapsed / remaining, 1);
+			pos[0] += (this._knockbackDestX - pos[0]) * ratio;
+			pos[1] += (this._knockbackDestY - pos[1]) * ratio;
+			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+		} else if (remaining <= 0) {
+			pos[0] = this._knockbackDestX;
+			pos[1] = this._knockbackDestY;
+			pos[2] = Altitude.getCellHeight(pos[0], pos[1]);
+			walk.lastPos.set(pos);
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
+			if (this.action !== this.ACTION.WALK && this.action !== this.ACTION.DIE) this.registerPos();
 		}
 	}
 	if (this.action === this.ACTION.HURT) {
@@ -331879,7 +331941,7 @@ function walkProcess() {
 		walk.lastServerTime = serverTime;
 		return;
 	}
-	if (this.action === this.ACTION.WALK && walk.count >= 2 && walk.ticks[0] !== 0) {
+	if ((this.action === this.ACTION.WALK || this.isFastMoving) && walk.count >= 2 && walk.ticks[0] !== 0) {
 		const oldX = pos[0];
 		const oldY = pos[1];
 		const pt = nextPoint(walk, serverTime);
@@ -332130,6 +332192,7 @@ function entitiesWalkProcess() {
 * @param {boolean} [keepDistance=false]
 */
 function resetRoute(keepDistance) {
+	if (this.isFastMoving && this._bodyState !== StatusState_default.BodyState.STONE && this._bodyState !== StatusState_default.BodyState.FREEZE) this.isMotionFreezed = false;
 	this.isFastMoving = false;
 	this._fastMoveTrail = false;
 	this._preserveDirection = false;
@@ -332181,6 +332244,9 @@ function Init$11() {
 	this.preMoveDestX = -1;
 	this.preMoveDestY = -1;
 	this.damageQueue = [];
+	this._knockbackDestX = null;
+	this._knockbackDestY = null;
+	this._knockbackStartTick = 0;
 	this._companionLastTick = 0;
 	this._activeMotion = 0;
 	this._motionInitialized = false;
@@ -332319,8 +332385,7 @@ function getClosestValidCell(player, x, y, out) {
 			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
 				const cx = cellX + CLOSEST_OFFSETS[i][0];
 				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
-					if (!PathFinding_default.canFindPath(col, row, cx, cy)) return false;
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy) && PathFinding_default.canFindPath(col, row, cx, cy)) {
 					out[0] = cx;
 					out[1] = cy;
 					return true;
@@ -332335,8 +332400,7 @@ function getClosestValidCell(player, x, y, out) {
 			for (let i = 0; i < CLOSEST_OFFSETS.length; ++i) {
 				const cx = cellX + CLOSEST_OFFSETS[i][0];
 				const cy = cellY + CLOSEST_OFFSETS[i][1];
-				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy)) {
-					if (!PathFinding_default.canFindPath(col, row, cx, cy)) return false;
+				if (isWalkableCell(cx, cy) && !EntityManager.isRegisterCell(cx, cy) && PathFinding_default.canFindPath(col, row, cx, cy)) {
 					out[0] = cx;
 					out[1] = cy;
 					return true;
@@ -332581,8 +332645,7 @@ var init_EntityControl = __esmMin((() => {
 					else pkt = new PACKET.CZ.ITEM_PICKUP();
 					pkt.ITAID = this.GID;
 					if (vec2$1.distance(SessionStorage_default.Entity.position, this.position) > 2) {
-						SessionStorage_default.moveAction = pkt;
-						MovementController_default.requestMovePrimitive(Mouse.world.x, Mouse.world.y);
+						SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(Mouse.world.x, Mouse.world.y) ? pkt : null;
 						return true;
 					}
 					if (SessionStorage_default.Entity.lookTo(this.position[0], this.position[1])) {
@@ -332675,8 +332738,7 @@ var init_EntityControl = __esmMin((() => {
 							Network.sendPacket(pkt);
 							return true;
 						}
-						SessionStorage_default.moveAction = pkt;
-						MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]);
+						SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
 					}
 					return true;
 			}
@@ -332966,6 +333028,7 @@ function setAction(option) {
 	anim.length = option.length || false;
 	anim.repeat = option.repeat || false;
 	anim.play = typeof option.play !== "undefined" ? option.play : true;
+	if (this.isFastMoving && option.play === true && this._bodyState !== StatusState_default.BodyState.STONE && this._bodyState !== StatusState_default.BodyState.FREEZE) this.isMotionFreezed = false;
 	anim.next = option.next || false;
 	anim.save = false;
 	this.sound.free();
@@ -337424,6 +337487,9 @@ var init_Entity$1 = __esmMin((() => {
 				this.life.update();
 				this.life.display = true;
 			}
+			if (this.action === this.ACTION.WALK || this.action === this.ACTION.DIE || this.isFastMoving) {
+				if (typeof this.unregisterPos === "function") this.unregisterPos();
+			} else if ((unit.PosDir || !isUpdate) && (this.position[0] !== 0 || this.position[1] !== 0) && typeof this.registerPos === "function") this.registerPos();
 		}
 		/**
 		* Remove Entity's attached GUI
@@ -337440,6 +337506,10 @@ var init_Entity$1 = __esmMin((() => {
 			this.aura.remove();
 			this.dropEffect.free();
 			if (this.damageQueue) this.damageQueue.length = 0;
+			this.damageDestX = null;
+			this.damageDestY = null;
+			this._knockbackDestX = null;
+			this._knockbackDestY = null;
 			this.preMoveOn = false;
 			this.isPreengageMove = false;
 			this.preengageX = -1;
@@ -337457,6 +337527,7 @@ var init_Entity$1 = __esmMin((() => {
 			this.falcon = null;
 			this.wug = null;
 			if (this._returnTimer) clearTimeout(this._returnTimer);
+			if (typeof this.unregisterPos === "function") this.unregisterPos();
 			this.GID = -1;
 		}
 		/**
@@ -337486,6 +337557,7 @@ var init_Entity$1 = __esmMin((() => {
 					break;
 				case Entity.VT.DEAD:
 					if (!is_falcon && !is_cart) {
+						if (typeof this.unregisterPos === "function") this.unregisterPos();
 						this.setAction({
 							action: this.ACTION.DIE,
 							repeat: is_pc,
@@ -337784,9 +337856,10 @@ function isRegisterCell(x, y) {
 	const cx = x | 0;
 	const cy = y | 0;
 	for (const [gid, pos] of _actorPosMap.entries()) if (pos[0] === cx && pos[1] === cy) {
+		if (SessionStorage_default.Entity && gid === SessionStorage_default.Entity.GID) continue;
 		const actor = getEntity(gid);
 		if (!actor) return true;
-		if (!(actor._effectState & StatusState_default.EffectState.HIDE)) return true;
+		if (actor.action !== actor.ACTION.DIE && !(actor._effectState & StatusState_default.EffectState.HIDE)) return true;
 	}
 	return false;
 }
@@ -337865,6 +337938,7 @@ function addEntity(entity) {
 	if (!existing) {
 		_list.push(entity);
 		_gidMap.set(entity.GID, entity);
+		if (entity.action !== entity.ACTION.WALK && entity.action !== entity.ACTION.DIE && !entity.isFastMoving && (entity.position[0] !== 0 || entity.position[1] !== 0) && typeof entity.registerPos === "function") entity.registerPos();
 		_renderSortDirty = true;
 		_pickSortDirty = true;
 		return entity;
@@ -343755,6 +343829,10 @@ function onMouseDown(event) {
 			} else {
 				SessionStorage_default.moveAction = null;
 				SessionStorage_default.autoFollow = false;
+				_autoFollowTargetGID = -1;
+				_autoFollowLostTick = 0;
+				Events.clearTimeout(_autoFollowTimer);
+				_autoFollowTimer = null;
 				let stop = false;
 				if (entityOver != SessionStorage_default.Entity) {
 					if (entityFocus && entityFocus != entityOver) {
@@ -343785,7 +343863,10 @@ function onMouseDown(event) {
 				if (entityOver && entityOver != SessionStorage_default.Entity && entityOver.objecttype != Entity.TYPE_EFFECT && entityOver.objecttype != Entity.TYPE_TRAP) {
 					if (KEYS.SHIFT) {
 						SessionStorage_default.autoFollowTarget = entityOver;
+						_autoFollowTargetGID = entityOver.GID;
+						_autoFollowLostTick = 0;
 						SessionStorage_default.autoFollow = true;
+						Events.clearTimeout(_autoFollowTimer);
 						onAutoFollow();
 					}
 				}
@@ -343883,25 +343964,30 @@ function onDrop$6(event) {
 * Auto follow logic (matches CGameMode::Update lines 9704-9753: 1000ms interval, 10s lost timeout)
 */
 function onAutoFollow() {
+	_autoFollowTimer = null;
 	if (!SessionStorage_default.autoFollow) {
 		_autoFollowLostTick = 0;
+		_autoFollowTargetGID = -1;
 		return;
 	}
 	const player = SessionStorage_default.Entity;
 	const targetRef = SessionStorage_default.autoFollowTarget;
-	const target = targetRef ? EntityManager.get(targetRef.GID) : null;
+	const targetGID = _autoFollowTargetGID >= 0 ? _autoFollowTargetGID : targetRef ? targetRef.GID : -1;
+	const target = targetGID >= 0 ? EntityManager.get(targetGID) : null;
 	const now = Date.now();
 	if (!target) {
 		if (_autoFollowLostTick === 0) _autoFollowLostTick = now;
 		if (now - _autoFollowLostTick > 1e4) {
 			SessionStorage_default.autoFollow = false;
 			SessionStorage_default.autoFollowTarget = null;
+			_autoFollowTargetGID = -1;
 			_autoFollowLostTick = 0;
 			return;
 		}
-		Events.setTimeout(onAutoFollow, 1e3);
+		_autoFollowTimer = Events.setTimeout(onAutoFollow, 1e3);
 		return;
 	}
+	SessionStorage_default.autoFollowTarget = target;
 	_autoFollowLostTick = 0;
 	const targetX = target.walk && target.walk.destCellX >= 0 ? target.walk.destCellX : Math.round(target.position[0]);
 	const targetY = target.walk && target.walk.destCellY >= 0 ? target.walk.destCellY : Math.round(target.position[1]);
@@ -343918,9 +344004,9 @@ function onAutoFollow() {
 		const dest = [0, 0];
 		if (MovementController_default.resolveGroundClickCell(player, targetX, targetY, dest)) MovementController_default.requestMove(dest[0], dest[1], now);
 	}
-	Events.setTimeout(onAutoFollow, 1e3);
+	_autoFollowTimer = Events.setTimeout(onAutoFollow, 1e3);
 }
-var _rightClickPosition, MapControl, _autoFollowLostTick;
+var _rightClickPosition, MapControl, _autoFollowLostTick, _autoFollowTargetGID, _autoFollowTimer;
 var init_MapControl = __esmMin((() => {
 	init_DBManager();
 	init_UIManager();
@@ -343978,6 +344064,8 @@ var init_MapControl = __esmMin((() => {
 		}
 	};
 	_autoFollowLostTick = 0;
+	_autoFollowTargetGID = -1;
+	_autoFollowTimer = null;
 }));
 // src/UI/Components/Vending/VendingModelMessage/VendingModelMessage.html?raw
 var VendingModelMessage_default$2;
@@ -353695,10 +353783,13 @@ function onEntityJump(pkt) {
 		const height = Altitude.getCellHeight(pkt.xPos, pkt.yPos);
 		entity.damageDestX = pkt.xPos;
 		entity.damageDestY = pkt.yPos;
+		entity._knockbackDestX = null;
+		entity._knockbackDestY = null;
 		entity.position[0] = pkt.xPos;
 		entity.position[1] = pkt.yPos;
 		entity.position[2] = height;
 		if (entity.walk && entity.walk.count > 0) entity.resetRoute();
+		if (entity.action !== entity.ACTION.WALK && entity.action !== entity.ACTION.DIE) entity.registerPos();
 	}
 }
 /**
@@ -353757,6 +353848,7 @@ function onEntityResurect(pkt) {
 		repeat: true,
 		play: true
 	});
+	entity.registerPos();
 	if (entity.wug) entity.wug.setAction({
 		action: entity.ACTION.IDLE,
 		frame: 0,
@@ -359007,20 +359099,21 @@ function onUseSkill(id, level, targetID) {
 		Network.sendPacket(pkt);
 		return;
 	}
-	SessionStorage_default.moveAction = pkt;
 	if (isHomun) {
+		SessionStorage_default.moveAction = pkt;
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.homunId;
 		pkt.dest[0] = out[(count - 1) * 2 + 0];
 		pkt.dest[1] = out[(count - 1) * 2 + 1];
 		Network.sendPacket(pkt);
 	} else if (isMerc) {
+		SessionStorage_default.moveAction = pkt;
 		pkt = new PACKET.CZ.REQUEST_MOVENPC();
 		pkt.GID = SessionStorage_default.mercId;
 		pkt.dest[0] = out[(count - 1) * 2 + 0];
 		pkt.dest[1] = out[(count - 1) * 2 + 1];
 		Network.sendPacket(pkt);
-	} else MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]);
+	} else SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
 }
 function onSpiritSphere(pkt) {
 	EffectManager.remove(null, pkt.AID, [
@@ -359235,20 +359328,21 @@ var init_Skill = __esmMin((() => {
 			Network.sendPacket(pkt);
 			return;
 		}
-		SessionStorage_default.moveAction = pkt;
 		if (isHomun) {
+			SessionStorage_default.moveAction = pkt;
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.homunId;
 			pkt.dest[0] = out[(count - 1) * 2 + 0];
 			pkt.dest[1] = out[(count - 1) * 2 + 1];
 			Network.sendPacket(pkt);
 		} else if (isMerc) {
+			SessionStorage_default.moveAction = pkt;
 			pkt = new PACKET.CZ.REQUEST_MOVENPC();
 			pkt.GID = SessionStorage_default.mercId;
 			pkt.dest[0] = out[(count - 1) * 2 + 0];
 			pkt.dest[1] = out[(count - 1) * 2 + 1];
 			Network.sendPacket(pkt);
-		} else MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]);
+		} else SessionStorage_default.moveAction = MovementController_default.requestMovePrimitive(out[(count - 1) * 2 + 0], out[(count - 1) * 2 + 1]) ? pkt : null;
 	};
 }));
 // src/Engine/MapEngine/ChatRoom.js
@@ -363276,6 +363370,7 @@ function onRequestWalk() {
 */
 function onRequestStopWalk() {
 	Events.clearTimeout(_walkTimer);
+	_walkTimer = null;
 }
 /**
 * Moving function (matches CGameMode::ProcessGroundClick + 600ms hold repeat)
@@ -363284,15 +363379,29 @@ function onRequestStopWalk() {
 */
 function walkIntervalProcess(isInitialClick = false) {
 	const now = Date.now();
-	if (SessionStorage_default.noMove) return;
-	if (!isInitialClick && now <= _walkLastTick + MovementController_default.HOLD_MOVE_INTERVAL_MS) return;
-	if (SessionStorage_default.Entity.action === SessionStorage_default.Entity.ACTION.SIT || ChatRoom_default.isOpen || KEYS.SHIFT) return;
+	Events.clearTimeout(_walkTimer);
+	_walkTimer = null;
+	MovementController_default.checkNoMoveTimeout(now);
+	if (SessionStorage_default.noMove) {
+		_walkTimer = Events.setTimeout(() => walkIntervalProcess(false), MovementController_default.HOLD_MOVE_INTERVAL_MS);
+		return;
+	}
+	if (!isInitialClick) {
+		const remaining = _walkLastTick + MovementController_default.HOLD_MOVE_INTERVAL_MS - now;
+		if (remaining > 0) {
+			_walkTimer = Events.setTimeout(() => walkIntervalProcess(false), remaining);
+			return;
+		}
+	}
+	if (SessionStorage_default.Entity.action === SessionStorage_default.Entity.ACTION.SIT || ChatRoom_default.isOpen || KEYS.SHIFT) {
+		_walkTimer = Events.setTimeout(() => walkIntervalProcess(false), MovementController_default.HOLD_MOVE_INTERVAL_MS);
+		return;
+	}
 	if (Mouse.world.x > -1 && Mouse.world.y > -1) {
 		const dest = [0, 0];
 		if (MovementController_default.resolveGroundClickCell(SessionStorage_default.Entity, Mouse.world.x, Mouse.world.y, dest)) MovementController_default.requestMove(dest[0], dest[1], now);
 	}
 	_walkLastTick = now;
-	Events.clearTimeout(_walkTimer);
 	_walkTimer = Events.setTimeout(() => walkIntervalProcess(false), MovementController_default.HOLD_MOVE_INTERVAL_MS);
 }
 /**

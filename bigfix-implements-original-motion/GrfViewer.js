@@ -263980,6 +263980,7 @@ function fastMove(x, y) {
 	this.isFastMoving = true;
 	if (this.stopMove(x, y, 15, false)) {
 		this.animation.frame = 7;
+		this.animation.startFrame = 7;
 		this.isMotionFreezed = true;
 	}
 }

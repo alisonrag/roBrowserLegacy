@@ -264078,7 +264078,7 @@ function applyPendingKnockback() {
 		destY = this._knockbackDestY;
 		this._knockbackDestX = null;
 		this._knockbackDestY = null;
-	} else if (typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY)) {
+	} else if (this.ACTION && this.action === this.ACTION.HURT && typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY)) {
 		destX = this.damageDestX;
 		destY = this.damageDestY;
 		this.damageDestX = null;
@@ -333590,6 +333590,7 @@ function Action() {
 function Animation() {
 	this.tick = 0;
 	this.frame = 0;
+	this.startFrame = 0;
 	this.repeat = true;
 	this.play = true;
 	this.next = false;
@@ -333767,6 +333768,7 @@ function setAction(option) {
 	anim.tick = Date.now() + 0;
 	anim.delay = 0;
 	anim.frame = option.frame || 0;
+	anim.startFrame = anim.frame;
 	anim.speed = option.speed || false;
 	anim.length = option.length || false;
 	anim.repeat = option.repeat || false;
@@ -336741,7 +336743,7 @@ var init_EntityRender = __esmMin((() => {
 			const action = act.actions[actionIdx];
 			if (!action || !action.animations || !action.animations.length) return;
 			const animActionId = entity.action;
-			const sliceStart = entity.animation.frame;
+			const sliceStart = typeof entity.animation.startFrame === "number" ? entity.animation.startFrame : entity.animation.frame;
 			const sliceLength = entity.animation.length;
 			const baseSpeed = act.actions[0] ? getRawActionSpeed(act.actions[0]) : 0;
 			const animation_id = calcAnimation(entity, action, type, Math.max(0, Date.now() - entity.animation.tick), baseSpeed);

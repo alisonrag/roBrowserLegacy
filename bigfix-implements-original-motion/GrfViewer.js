@@ -264023,6 +264023,32 @@ function queueDamage(msg) {
 	this.damageQueue.push(msg);
 }
 /**
+* Snap entity to any pending knockback destination (`_knockbackDestX/Y` or `damageDestX/Y`)
+* and update terrain height before starting death (matches CGameActor::SetState(ST_DEAD, 1)
+* in RenderObject.cpp:1402-1406).
+*/
+function applyPendingKnockback() {
+	let destX = null;
+	let destY = null;
+	if (typeof this._knockbackDestX === "number" && typeof this._knockbackDestY === "number" && isFinite(this._knockbackDestX) && isFinite(this._knockbackDestY)) {
+		destX = this._knockbackDestX;
+		destY = this._knockbackDestY;
+		this._knockbackDestX = null;
+		this._knockbackDestY = null;
+	} else if (typeof this.damageDestX === "number" && typeof this.damageDestY === "number" && isFinite(this.damageDestX) && isFinite(this.damageDestY)) {
+		destX = this.damageDestX;
+		destY = this.damageDestY;
+		this.damageDestX = null;
+		this.damageDestY = null;
+	}
+	if (destX !== null && destY !== null && (destX !== this.position[0] || destY !== this.position[1])) {
+		this.position[0] = destX;
+		this.position[1] = destY;
+		this.position[2] = Altitude.getCellHeight(destX, destY);
+		if (this.walk && this.walk.lastPos) this.walk.lastPos.set(this.position);
+	}
+}
+/**
 * Process due damage impacts on the frame loop before movement/state processing
 * (matches CGameActor::ProcessDamageMessages + AM_ATTACKED* in GameObject.cpp:1745-2025).
 */
@@ -264031,6 +264057,7 @@ function processDamageMessages() {
 	if (!queue || queue.length === 0) {
 		if (this.willBeDead) {
 			this.willBeDead = false;
+			applyPendingKnockback.call(this);
 			if (typeof this.remove === "function") this.remove(this.constructor.VT.DEAD);
 		}
 		return;
@@ -264068,6 +264095,8 @@ function processDamageMessages() {
 						this.resetRoute();
 						this.setState(this.ACTION.IDLE, false);
 					}
+					this.damageDestX = null;
+					this.damageDestY = null;
 					this._knockbackDestX = msg.cellX;
 					this._knockbackDestY = msg.cellY;
 					this._knockbackStartTick = now;
@@ -264075,6 +264104,7 @@ function processDamageMessages() {
 			}
 			if (this.willBeDead && queue.length === 0) {
 				this.willBeDead = false;
+				applyPendingKnockback.call(this);
 				if (typeof this.remove === "function") this.remove(this.constructor.VT.DEAD);
 			}
 		} else ++i;
@@ -334613,6 +334643,8 @@ var init_EntitySound = __esmMin((() => {
 		constructor() {
 			this._lastActionId = -1;
 			this._lastAnimationId = -1;
+			this._lastSliceStart = 0;
+			this._lastSliceCount = 0;
 			this._lastFileName = null;
 			this._animCounter = -1;
 			this.attackFile = null;
@@ -334638,15 +334670,19 @@ var init_EntitySound = __esmMin((() => {
 		}
 		/**
 		* Play sounds for all frames traversed between the last rendered frame and curMotion,
+		* constrained to the active playback slice `[startFrame, startFrame + sliceLength)`
 		* including wrap-around on looping actions (matches CRenderObject::PlayFrameSounds in RenderObject.cpp:366-425).
-		* Prevents high-ASPD or low-FPS frame skips from dropping attack/footstep sounds.
+		* Prevents high-ASPD or low-FPS frame skips from dropping attack/footstep sounds
+		* without emitting cues outside a sliced animation (e.g. Monk combo skills).
 		*
 		* @param {object} act ACT resource ({ sounds })
 		* @param {object} action Action entry ({ animations })
 		* @param {number} actionId Current entity action ID
 		* @param {number} curMotion Current animation frame index
+		* @param {number} [startFrame=0] Slice playback start frame (entity.animation.frame)
+		* @param {number|boolean} [sliceLength=0] Optional slice length (entity.animation.length)
 		*/
-		playRange(act, action, actionId, curMotion) {
+		playRange(act, action, actionId, curMotion, startFrame = 0, sliceLength = 0) {
 			if (!act || !action || !action.animations || !action.animations.length) return;
 			if (this.entity.objecttype === this.entity.constructor.TYPE_PET) return;
 			const sounds = act.sounds;
@@ -334663,18 +334699,25 @@ var init_EntitySound = __esmMin((() => {
 				}
 				SoundManager.playPosition(fileName, this.entity.position);
 			};
-			let lastMotion = this._lastAnimationId;
-			if (this._lastActionId !== actionId) for (let m = 0; m <= curMotion && m < count; ++m) emitFrameSound(m);
-			else if (lastMotion !== curMotion) {
-				if (lastMotion < curMotion) for (let m = lastMotion + 1; m <= curMotion && m < count; ++m) emitFrameSound(m);
+			const sliceStart = typeof startFrame === "number" && startFrame > 0 ? startFrame % count : 0;
+			const sliceCount = typeof sliceLength === "number" && sliceLength > 0 ? Math.min(sliceLength, count) : count;
+			const curOffset = ((curMotion - sliceStart) % count + count) % count;
+			if (curOffset >= sliceCount) {
+				if (this._lastActionId !== actionId || this._lastAnimationId !== curMotion) emitFrameSound(curMotion);
+			} else if (!(this._lastActionId === actionId && this._lastSliceStart === sliceStart && this._lastSliceCount === sliceCount && this._lastAnimationId >= 0)) for (let o = 0; o <= curOffset; ++o) emitFrameSound((sliceStart + o) % count);
+			else if (this._lastAnimationId !== curMotion) {
+				const lastOffset = ((this._lastAnimationId - sliceStart) % count + count) % count;
+				if (lastOffset >= sliceCount) for (let o = 0; o <= curOffset; ++o) emitFrameSound((sliceStart + o) % count);
+				else if (lastOffset < curOffset) for (let o = lastOffset + 1; o <= curOffset; ++o) emitFrameSound((sliceStart + o) % count);
 				else {
-					if (lastMotion >= count) lastMotion = count - 1;
-					for (let m = lastMotion + 1; m < count; ++m) emitFrameSound(m);
-					for (let m = 0; m <= curMotion && m < count; ++m) emitFrameSound(m);
+					for (let o = lastOffset + 1; o < sliceCount; ++o) emitFrameSound((sliceStart + o) % count);
+					for (let o = 0; o <= curOffset; ++o) emitFrameSound((sliceStart + o) % count);
 				}
 			}
 			this._lastActionId = actionId;
 			this._lastAnimationId = curMotion;
+			this._lastSliceStart = sliceStart;
+			this._lastSliceCount = sliceCount;
 		}
 		/**
 		* Reset action and animation
@@ -334682,6 +334725,8 @@ var init_EntitySound = __esmMin((() => {
 		free() {
 			this._lastActionId = -1;
 			this._lastAnimationId = -1;
+			this._lastSliceStart = 0;
+			this._lastSliceCount = 0;
 			this._lastFileName = null;
 			this._animCounter = -1;
 		}
@@ -336652,13 +336697,16 @@ var init_EntityRender = __esmMin((() => {
 			const actionIdx = (safeAction * 8 + ((Camera.direction + safeDir) % 8 + 8) % 8) % act.actions.length;
 			const action = act.actions[actionIdx];
 			if (!action || !action.animations || !action.animations.length) return;
+			const animActionId = entity.action;
+			const sliceStart = entity.animation.frame;
+			const sliceLength = entity.animation.length;
 			const baseSpeed = act.actions[0] ? getRawActionSpeed(act.actions[0]) : 0;
 			const animation_id = calcAnimation(entity, action, type, Math.max(0, Date.now() - entity.animation.tick), baseSpeed);
 			const animation = action.animations[animation_id];
 			if (!animation) return;
 			const layers = animation.layers;
-			if (type === "body" && typeof entity.sound.playRange === "function") entity.sound.playRange(act, action, entity.action, animation_id);
-			else if (animation.sound > -1) entity.sound.play(act.sounds[animation.sound], entity.action, animation_id);
+			if (type === "body" && typeof entity.sound.playRange === "function") entity.sound.playRange(act, action, animActionId, animation_id, sliceStart, sliceLength);
+			else if (animation.sound > -1) entity.sound.play(act.sounds[animation.sound], animActionId, animation_id);
 			_position[0] = 0;
 			_position[1] = 0;
 			if (animation.pos.length && !is_main) {
@@ -338330,6 +338378,7 @@ var init_Entity$1 = __esmMin((() => {
 					break;
 				case Entity.VT.DEAD:
 					if (!is_falcon && !is_cart) {
+						applyPendingKnockback.call(this);
 						if (typeof this.unregisterPos === "function") this.unregisterPos();
 						this.setAction({
 							action: this.ACTION.DIE,

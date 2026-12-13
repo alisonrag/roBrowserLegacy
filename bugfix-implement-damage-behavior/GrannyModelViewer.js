@@ -262836,7 +262836,7 @@ function releaseDamage(obj) {
 /**
 * Compute horizontal drift vector in desktop world units per step (MsgEffectDriftDirection, MsgEffect.cpp:133-199).
 *
-* @param {number} motionType - GraphicsSettings.damageMotion (0: owner facing, 1: right, 2: center, 3: left)
+* @param {number} motionType - GraphicsSettings.damageMotion (0: owner facing, 1: left, 2: center, 3: right)
 * @param {number} entityDirection - roBrowser Entity.direction (0..7)
 * @param {number} cameraYawDeg - Camera.angleFinal[1] in degrees (desktop desiredYaw = -cameraYawDeg)
 * @param {Float32Array|number[]} [out] - optional 2-element output [driftX, driftZ]
@@ -262862,13 +262862,13 @@ function computeDriftDirection(motionType, entityDirection, cameraYawDeg, out) {
 		}
 	} else {
 		if (motionType === 1) {
-			dx = .8;
+			dx = -.8;
 			dz = -.8;
 		} else if (motionType === 2) {
 			dx = .01;
 			dz = .01;
 		} else if (motionType === 3) {
-			dx = -.8;
+			dx = .8;
 			dz = -.8;
 		}
 		const yawRad = -(cameraYawDeg || 0) / 180 * Math.PI;

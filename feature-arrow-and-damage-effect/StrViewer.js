@@ -263037,7 +263037,6 @@ var init_Damage = __esmMin((() => {
 	init_Map();
 	init_DBManager();
 	init_SoundManager();
-	init_EffectManager();
 	init_MemoryManager();
 	init_Entity$1();
 	init_Camera();
@@ -263315,13 +263314,6 @@ var init_Damage = __esmMin((() => {
 				bgObj.driftY = 0;
 				bgObj.driftZ = 0;
 				_list$1.push(bgObj);
-				const EF_Init_Par = {
-					effectId: 1,
-					ownerAID: entity.GID,
-					position: entity.position,
-					startTick: tick
-				};
-				EffectManager.spam(EF_Init_Par);
 			} else if (obj.type & Damage.TYPE.COMBO_B) {
 				obj.color[0] = 1;
 				obj.color[1] = 1;
@@ -274097,6 +274089,7 @@ function hit1Cylinder(facing = 0) {
 		texture: "ring_blue",
 		attachedEntity: true,
 		frames: cylinderFrames,
+		duration: cylinderFrames * PRIM_TICK_MS$1,
 		longitude: facing,
 		latitude: -90,
 		offsetUp: HIT_EFFECT.ringLift,
@@ -274123,6 +274116,7 @@ function hit3Cylinders(facing = 0) {
 		texture: "lens2",
 		attachedEntity: true,
 		frames: cylinderFrames,
+		duration: cylinderFrames * PRIM_TICK_MS$1,
 		longitude: facing,
 		latitude: -90,
 		offsetUp: HIT_EFFECT.ringLift,
@@ -274140,6 +274134,7 @@ function hit3Cylinders(facing = 0) {
 		texture: "lens2",
 		attachedEntity: true,
 		frames: cylinderFrames,
+		duration: cylinderFrames * PRIM_TICK_MS$1,
 		longitude: facing,
 		latitude: -90,
 		offsetUp: HIT_EFFECT.ringLift,
@@ -274167,6 +274162,7 @@ function hit4Cylinder(facing = 0) {
 		texture: "lens2",
 		attachedEntity: true,
 		frames: cylinderFrames,
+		duration: cylinderFrames * PRIM_TICK_MS$1,
 		longitude: facing,
 		latitude: -90,
 		offsetUp: HIT_EFFECT.ringLift,
@@ -274479,6 +274475,7 @@ function hitCrossAt(slash, age) {
 }
 var rad, r, HIT_EFFECT;
 var init_HitEffectsSim = __esmMin((() => {
+	init_EffectPrimSim();
 	rad = (deg) => deg * Math.PI / 180;
 	r = (random, k) => Math.min(k - 1, Math.floor(random() * k));
 	HIT_EFFECT = {

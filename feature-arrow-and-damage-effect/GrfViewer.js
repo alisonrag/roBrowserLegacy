@@ -355545,18 +355545,27 @@ function onEntityAction(pkt) {
 					EffectManager.spam(EF_Init_Par);
 				}
 				target = pkt.damage ? dstEntity : srcEntity;
-				if (pkt.damage > 0 && srcEntity.GID !== dstEntity.GID) {
-					const EF_Init_Par = {
-						effectId: EffectConst_default.EF_HIT1,
-						ownerAID: pkt.targetGID,
-						startTick: Renderer.tick + pkt.attackMT
+				if (srcEntity.GID !== dstEntity.GID) {
+					const baseTick = Renderer.tick + pkt.attackMT;
+					const isCrit = pkt.action === 10 || pkt.action === 13;
+					const isMulti = pkt.action === 8 || pkt.action === 9 || pkt.action === 13;
+					const spawnAttackHit = (startTick) => {
+						EffectManager.spam({
+							effectId: EffectConst_default.EF_HIT1,
+							ownerAID: pkt.targetGID,
+							startTick
+						});
+						if (isCrit) EffectManager.spam({
+							effectId: EffectConst_default.EF_HIT2,
+							ownerAID: pkt.targetGID,
+							startTick
+						});
 					};
-					EffectManager.spam(EF_Init_Par);
-					if (pkt.action === 10 || pkt.action === 13) EffectManager.spam({
-						effectId: EffectConst_default.EF_HIT2,
-						ownerAID: pkt.targetGID,
-						startTick: Renderer.tick + pkt.attackMT
-					});
+					if (isMulti) {
+						if (pkt.damage > 1) spawnAttackHit(baseTick);
+						if (pkt.damage > 0) spawnAttackHit(baseTick + (pkt.leftDamage > 0 ? C_MULTIHIT_DELAY / 2 : C_MULTIHIT_DELAY));
+					} else if (pkt.damage > 0) spawnAttackHit(baseTick);
+					if (pkt.leftDamage > 0) spawnAttackHit(baseTick + C_MULTIHIT_DELAY * 1.75);
 				}
 				let type = null;
 				switch (pkt.action) {

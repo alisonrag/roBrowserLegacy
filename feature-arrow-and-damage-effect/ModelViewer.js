@@ -355623,22 +355623,23 @@ function onEntityAction(pkt) {
 					case 13: type = Damage.TYPE.CRIT;
 					case 8:
 					case 9: {
+						const baseTick = Renderer.tick + pkt.attackMT;
+						const hits = pkt.damage > 1 ? Math.max(pkt.count || 2, 2) : 1;
+						const perHit = pkt.damage / hits;
 						if ((dstEntity.objecttype === Entity.TYPE_MOB || dstEntity.objecttype === Entity.TYPE_NPC_ABR || dstEntity.objecttype === Entity.TYPE_NPC_BIONIC) && pkt.damage > 0) {
-							if (pkt.damage > 1) Damage.add(pkt.damage / 2, dstEntity, Renderer.tick + pkt.attackMT, srcWeapon, Damage.TYPE.COMBO);
-							if (pkt.leftDamage) {
-								Damage.add(pkt.damage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, Damage.TYPE.COMBO);
-								Damage.add(pkt.damage + pkt.leftDamage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL);
-							} else Damage.add(pkt.damage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL);
+							for (let i = 0; i < hits; i++) {
+								const isLast = !pkt.leftDamage && i === hits - 1;
+								const hitTick = pkt.leftDamage ? baseTick + (i === 0 ? 0 : C_MULTIHIT_DELAY / 2) : baseTick + C_MULTIHIT_DELAY * (hits === 1 ? 1 : i);
+								const total = i === hits - 1 ? pkt.damage : perHit * (i + 1);
+								Damage.add(total, dstEntity, hitTick, srcWeapon, isLast ? Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL : Damage.TYPE.COMBO);
+							}
+							if (pkt.leftDamage) Damage.add(pkt.damage + pkt.leftDamage, dstEntity, baseTick + C_MULTIHIT_DELAY * 1.75, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL);
 						}
-						let div = 1;
-						if (pkt.damage > 1) {
-							div = 2;
-							Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT, srcWeapon, type);
+						for (let i = 0; i < hits; i++) {
+							const hitTick = pkt.leftDamage ? baseTick + (i === 0 ? 0 : C_MULTIHIT_DELAY / 2) : baseTick + C_MULTIHIT_DELAY * (hits === 1 ? 1 : i);
+							Damage.add(perHit, target, hitTick, srcWeapon, type);
 						}
-						if (pkt.leftDamage) {
-							Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, type);
-							Damage.add(pkt.leftDamage, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, type);
-						} else Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, type);
+						if (pkt.leftDamage) Damage.add(pkt.leftDamage, target, baseTick + C_MULTIHIT_DELAY * 1.75, srcWeapon, type);
 						break;
 					}
 					case 11: dstEntity.attachments.add({

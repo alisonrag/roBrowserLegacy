@@ -356287,11 +356287,13 @@ function onEntityAction(pkt) {
 				const releaseDelayMs = mobAttackMotion >= 0 ? Math.floor(mobAttackMotion * renderSpeed * ACT_TICK_MS) : Math.min(rawAttackMT, AVG_ATTACK_SPEED);
 				hitDelayMs = releaseDelayMs + getMonsterAttackDelayBonus(srcEntity.job, false);
 				if (dstEntity && srcEntity.job in AE.PROJECTILE) {
+					const flightMs = arrowFlightBetween(srcEntity.position, dstEntity.position);
+					const launchDelayMs = Math.max(releaseDelayMs, hitDelayMs - flightMs);
 					const EF_Init_Par = {
 						effectId: AE.PROJECTILE[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: Renderer.tick + releaseDelayMs,
+						startTick: Renderer.tick + launchDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);

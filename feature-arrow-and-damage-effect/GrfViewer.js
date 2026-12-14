@@ -355548,7 +355548,7 @@ function onEntityAction(pkt) {
 				if (srcEntity.GID !== dstEntity.GID) {
 					const baseTick = Renderer.tick + pkt.attackMT;
 					const isCrit = pkt.action === 10 || pkt.action === 13;
-					const isMulti = pkt.action === 8 || pkt.action === 9 || pkt.action === 13;
+					const count = pkt.count || 1;
 					const spawnAttackHit = (startTick) => {
 						EffectManager.spam({
 							effectId: EffectConst_default.EF_HIT1,
@@ -355561,11 +355561,13 @@ function onEntityAction(pkt) {
 							startTick
 						});
 					};
-					if (isMulti) {
-						if (pkt.damage > 1) spawnAttackHit(baseTick);
-						if (pkt.damage > 0) spawnAttackHit(baseTick + (pkt.leftDamage > 0 ? C_MULTIHIT_DELAY / 2 : C_MULTIHIT_DELAY));
-					} else if (pkt.damage > 0) spawnAttackHit(baseTick);
-					if (pkt.leftDamage > 0) spawnAttackHit(baseTick + C_MULTIHIT_DELAY * 1.75);
+					if (pkt.leftDamage > 0) {
+						if (pkt.damage > 0) {
+							spawnAttackHit(baseTick);
+							for (let i = 1; i < count; i++) spawnAttackHit(baseTick + C_MULTIHIT_DELAY / 2);
+						}
+						spawnAttackHit(baseTick + C_MULTIHIT_DELAY * 1.75);
+					} else if (pkt.damage > 0) for (let i = 0; i < count; i++) spawnAttackHit(baseTick + C_MULTIHIT_DELAY * i);
 				}
 				let type = null;
 				switch (pkt.action) {

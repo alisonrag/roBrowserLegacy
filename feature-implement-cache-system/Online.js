@@ -191369,18 +191369,19 @@ function awaitTransaction$1(tx) {
 		};
 	});
 }
-var DB_VERSION, STORE_NAME, PARSED_TABLES_STORE, DEFAULT_MAX_CACHE_SIZE, TOUCH_THROTTLE_MS$1, BLOCKED_OPEN_TIMEOUT_MS, _db, _openPromise, _disabled, _trackedSize, _pendingWrites$1, ResourceCache;
+var DB_VERSION, STORE_NAME, PARSED_TABLES_STORE, META_STORE_NAME, TOTAL_SIZE_KEY, DEFAULT_MAX_CACHE_SIZE, TOUCH_THROTTLE_MS$1, BLOCKED_OPEN_TIMEOUT_MS, _db, _openPromise, _disabled, _pendingWrites$1, ResourceCache;
 var init_ResourceCache = __esmMin((() => {
-	DB_VERSION = 2;
+	DB_VERSION = 3;
 	STORE_NAME = "resources";
 	PARSED_TABLES_STORE = "parsedTables";
+	META_STORE_NAME = "metadata";
+	TOTAL_SIZE_KEY = "resourcesTotalSize";
 	DEFAULT_MAX_CACHE_SIZE = 536870912;
 	TOUCH_THROTTLE_MS$1 = 6e4;
 	BLOCKED_OPEN_TIMEOUT_MS = 3e3;
 	_db = null;
 	_openPromise = null;
 	_disabled = false;
-	_trackedSize = null;
 	_pendingWrites$1 = /* @__PURE__ */ new Map();
 	ResourceCache = class ResourceCache {
 		/**
@@ -191601,6 +191602,7 @@ var init_ResourceCache = __esmMin((() => {
 					if (!parsedStore.indexNames.contains("byTableId")) parsedStore.createIndex("byTableId", "tableId", { unique: false });
 					if (!parsedStore.indexNames.contains("byNamespace")) parsedStore.createIndex("byNamespace", "namespace", { unique: false });
 					if (!parsedStore.indexNames.contains("byLastAccessed")) parsedStore.createIndex("byLastAccessed", "lastAccessed", { unique: false });
+					if (!db.objectStoreNames.contains(META_STORE_NAME)) db.createObjectStore(META_STORE_NAME, { keyPath: "key" });
 				};
 				request.onsuccess = (event) => {
 					const openedDb = event.target.result;
@@ -191731,29 +191733,14 @@ var init_ResourceCache = __esmMin((() => {
 					cachedAt: now,
 					lastAccessed: now
 				};
-				const prevSize = await ResourceCache._getExistingSize(db, key);
-				const sizeDelta = record.size - prevSize;
-				if (ResourceCache.maxCacheSize > 0) {
-					await ResourceCache._ensureTrackedSize(db);
-					const projected = _trackedSize + sizeDelta;
-					if (projected > ResourceCache.maxCacheSize) {
-						const excess = projected - ResourceCache.maxCacheSize;
-						const evicted = await ResourceCache._evictOldest(db, excess, key);
-						_trackedSize = Math.max(0, _trackedSize - evicted);
-					}
-				}
 				try {
-					await ResourceCache._putRecord(db, record);
-					if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize + sizeDelta);
+					await ResourceCache._writeWithAccounting(db, record, ResourceCache.maxCacheSize);
 					return true;
 				} catch (err) {
 					if (isQuotaError$1(err)) {
 						const targetBytes = Math.max(record.size * 2, 1048576);
-						const evicted = await ResourceCache._evictOldest(db, targetBytes, key);
-						if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize - evicted);
-						if (evicted > 0) try {
-							await ResourceCache._putRecord(db, record);
-							if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize + sizeDelta);
+						if (await ResourceCache._evictOldest(db, targetBytes, key) > 0) try {
+							await ResourceCache._writeWithAccounting(db, record, ResourceCache.maxCacheSize);
 							return true;
 						} catch (retryErr) {
 							console.warn("[ResourceCache] Quota exceeded even after eviction for", normalizedPath, retryErr?.message || retryErr);
@@ -191831,11 +191818,28 @@ var init_ResourceCache = __esmMin((() => {
 			if (!db) return false;
 			const key = ResourceCache.makeKey(path, namespace);
 			try {
-				const existingSize = _trackedSize !== null ? await ResourceCache._getExistingSize(db, key) : 0;
-				const tx = db.transaction(STORE_NAME, "readwrite");
-				tx.objectStore(STORE_NAME).delete(key);
+				const hasMeta = db.objectStoreNames.contains(META_STORE_NAME);
+				const tx = db.transaction(hasMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
+				const store = tx.objectStore(STORE_NAME);
+				const metaStore = hasMeta ? tx.objectStore(META_STORE_NAME) : null;
+				const getReq = store.get(key);
+				getReq.onsuccess = () => {
+					const existing = getReq.result;
+					if (!existing) return;
+					const removedSize = typeof existing.size === "number" ? existing.size : existing.data?.byteLength || 0;
+					store.delete(key);
+					if (metaStore && removedSize > 0) {
+						const metaReq = metaStore.get(TOTAL_SIZE_KEY);
+						metaReq.onsuccess = () => {
+							const meta = metaReq.result;
+							if (meta && typeof meta.totalSize === "number") metaStore.put({
+								key: TOTAL_SIZE_KEY,
+								totalSize: Math.max(0, meta.totalSize - removedSize)
+							});
+						};
+					}
+				};
 				await awaitTransaction$1(tx);
-				if (_trackedSize !== null && existingSize > 0) _trackedSize = Math.max(0, _trackedSize - existingSize);
 				return true;
 			} catch (err) {
 				console.warn("[ResourceCache] Delete failed for", path, err?.message || err);
@@ -191852,32 +191856,42 @@ var init_ResourceCache = __esmMin((() => {
 			const db = await ResourceCache.open();
 			if (!db) return false;
 			try {
-				const tx = db.transaction(STORE_NAME, "readwrite");
+				const hasMeta = db.objectStoreNames.contains(META_STORE_NAME);
+				const tx = db.transaction(hasMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
 				const store = tx.objectStore(STORE_NAME);
+				const metaStore = hasMeta ? tx.objectStore(META_STORE_NAME) : null;
 				if (!namespace) {
 					store.clear();
+					if (metaStore) metaStore.put({
+						key: TOTAL_SIZE_KEY,
+						totalSize: 0
+					});
 					await awaitTransaction$1(tx);
-					_trackedSize = 0;
 					return true;
 				}
 				let removedBytes = 0;
 				const index = store.index("byNamespace");
 				const range = typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(namespace) : namespace;
-				await new Promise((resolve, reject) => {
-					const cursorReq = index.openCursor(range);
-					cursorReq.onsuccess = (event) => {
-						const cursor = event.target.result;
-						if (cursor) {
-							const val = cursor.value;
-							removedBytes += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
-							cursor.delete();
-							cursor.continue();
-						} else resolve();
-					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
-				});
+				const cursorReq = index.openCursor(range);
+				cursorReq.onsuccess = (event) => {
+					const cursor = event.target.result;
+					if (cursor) {
+						const val = cursor.value;
+						removedBytes += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
+						cursor.delete();
+						cursor.continue();
+					} else if (metaStore && removedBytes > 0) {
+						const metaReq = metaStore.get(TOTAL_SIZE_KEY);
+						metaReq.onsuccess = () => {
+							const meta = metaReq.result;
+							if (meta && typeof meta.totalSize === "number") metaStore.put({
+								key: TOTAL_SIZE_KEY,
+								totalSize: Math.max(0, meta.totalSize - removedBytes)
+							});
+						};
+					}
+				};
 				await awaitTransaction$1(tx);
-				if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize - removedBytes);
 				return true;
 			} catch (err) {
 				console.warn("[ResourceCache] Clear failed:", err?.message || err);
@@ -191934,6 +191948,21 @@ var init_ResourceCache = __esmMin((() => {
 			}
 		}
 		/**
+		* Read the shared tracked total byte size from IndexedDB metadata.
+		*
+		* @returns {Promise<number|null>}
+		*/
+		static async getTrackedTotalSize() {
+			const db = await ResourceCache.open();
+			if (!db || !db.objectStoreNames.contains(META_STORE_NAME)) return null;
+			try {
+				const meta = await promisifyRequest$1(db.transaction(META_STORE_NAME, "readonly").objectStore(META_STORE_NAME).get(TOTAL_SIZE_KEY));
+				return meta && typeof meta.totalSize === "number" ? meta.totalSize : null;
+			} catch (_err) {
+				return null;
+			}
+		}
+		/**
 		* Close the IndexedDB connection and reset internal state.
 		*/
 		static close() {
@@ -191945,53 +191974,79 @@ var init_ResourceCache = __esmMin((() => {
 			}
 			_openPromise = null;
 			_disabled = false;
-			_trackedSize = null;
 			_pendingWrites$1.clear();
 		}
 		/**
-		* Lazily initialize `_trackedSize` by summing existing records in the resources store.
+		* Atomically look up any existing record, read (or initialize) the shared byte total,
+		* evict least-recently-accessed records if `maxCacheSize` would be exceeded,
+		* write the new record, and persist the updated byte total — all in one readwrite transaction.
 		*
 		* @param {IDBDatabase} db
-		* @returns {Promise<number>}
+		* @param {object} record
+		* @param {number} maxCacheSize
+		* @returns {Promise<void>}
 		*/
-		static async _ensureTrackedSize(db) {
-			if (_trackedSize !== null) return _trackedSize;
-			let total = 0;
-			try {
-				const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
-				await new Promise((resolve, reject) => {
-					const cursorReq = store.openCursor();
-					cursorReq.onsuccess = (event) => {
+		static async _writeWithAccounting(db, record, maxCacheSize) {
+			const hasMeta = db.objectStoreNames.contains(META_STORE_NAME);
+			const tx = db.transaction(hasMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
+			const store = tx.objectStore(STORE_NAME);
+			const metaStore = hasMeta ? tx.objectStore(META_STORE_NAME) : null;
+			const finishWrite = (currentTotal, prevSize) => {
+				const projected = Math.max(0, currentTotal - prevSize) + record.size;
+				const commitRecord = (finalTotal) => {
+					store.put(record);
+					if (metaStore) metaStore.put({
+						key: TOTAL_SIZE_KEY,
+						totalSize: Math.max(0, finalTotal)
+					});
+				};
+				if (maxCacheSize > 0 && projected > maxCacheSize) {
+					const excess = projected - maxCacheSize;
+					let freed = 0;
+					const evictReq = store.index("byLastAccessed").openCursor();
+					evictReq.onsuccess = (event) => {
+						const cursor = event.target.result;
+						if (cursor && freed < excess) {
+							const val = cursor.value;
+							if (val.key === record.key) {
+								cursor.continue();
+								return;
+							}
+							freed += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
+							cursor.delete();
+							cursor.continue();
+						} else commitRecord(projected - freed);
+					};
+				} else commitRecord(projected);
+			};
+			const existingReq = store.get(record.key);
+			existingReq.onsuccess = () => {
+				const existing = existingReq.result;
+				const prevSize = existing ? typeof existing.size === "number" ? existing.size : existing.data?.byteLength || 0 : 0;
+				if (!metaStore) {
+					finishWrite(prevSize, prevSize);
+					return;
+				}
+				const metaReq = metaStore.get(TOTAL_SIZE_KEY);
+				metaReq.onsuccess = () => {
+					const meta = metaReq.result;
+					if (meta && typeof meta.totalSize === "number") {
+						finishWrite(meta.totalSize, prevSize);
+						return;
+					}
+					let scannedTotal = 0;
+					const scanReq = store.openCursor();
+					scanReq.onsuccess = (event) => {
 						const cursor = event.target.result;
 						if (cursor) {
 							const val = cursor.value;
-							total += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
+							scannedTotal += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
 							cursor.continue();
-						} else resolve();
+						} else finishWrite(scannedTotal, prevSize);
 					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Size scan cursor failed"));
-				});
-			} catch (_err) {
-				total = 0;
-			}
-			_trackedSize = total;
-			return _trackedSize;
-		}
-		/**
-		* Return the stored byte size of an existing record, or 0 if not present.
-		*
-		* @param {IDBDatabase} db
-		* @param {string} key
-		* @returns {Promise<number>}
-		*/
-		static async _getExistingSize(db, key) {
-			try {
-				const existing = await promisifyRequest$1(db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(key));
-				if (!existing) return 0;
-				return typeof existing.size === "number" ? existing.size : existing.data?.byteLength || 0;
-			} catch (_err) {
-				return 0;
-			}
+				};
+			};
+			await awaitTransaction$1(tx);
 		}
 		/**
 		* Internal helper to write a record in a single readwrite transaction.
@@ -192016,25 +192071,33 @@ var init_ResourceCache = __esmMin((() => {
 		static async _evictOldest(db, targetBytes, excludeKey = null) {
 			let freed = 0;
 			try {
-				const tx = db.transaction(STORE_NAME, "readwrite");
-				const index = tx.objectStore(STORE_NAME).index("byLastAccessed");
-				await new Promise((resolve, reject) => {
-					const cursorReq = index.openCursor();
-					cursorReq.onsuccess = (event) => {
-						const cursor = event.target.result;
-						if (cursor && freed < targetBytes) {
-							const val = cursor.value;
-							if (excludeKey && val.key === excludeKey) {
-								cursor.continue();
-								return;
-							}
-							freed += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
-							cursor.delete();
+				const hasMeta = db.objectStoreNames.contains(META_STORE_NAME);
+				const tx = db.transaction(hasMeta ? [STORE_NAME, META_STORE_NAME] : STORE_NAME, "readwrite");
+				const store = tx.objectStore(STORE_NAME);
+				const metaStore = hasMeta ? tx.objectStore(META_STORE_NAME) : null;
+				const cursorReq = store.index("byLastAccessed").openCursor();
+				cursorReq.onsuccess = (event) => {
+					const cursor = event.target.result;
+					if (cursor && freed < targetBytes) {
+						const val = cursor.value;
+						if (excludeKey && val.key === excludeKey) {
 							cursor.continue();
-						} else resolve();
-					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Eviction cursor failed"));
-				});
+							return;
+						}
+						freed += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
+						cursor.delete();
+						cursor.continue();
+					} else if (metaStore && freed > 0) {
+						const metaReq = metaStore.get(TOTAL_SIZE_KEY);
+						metaReq.onsuccess = () => {
+							const meta = metaReq.result;
+							if (meta && typeof meta.totalSize === "number") metaStore.put({
+								key: TOTAL_SIZE_KEY,
+								totalSize: Math.max(0, meta.totalSize - freed)
+							});
+						};
+					}
+				};
 				await awaitTransaction$1(tx);
 			} catch (_err) {}
 			return freed;

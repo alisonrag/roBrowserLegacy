@@ -19480,6 +19480,7 @@ var BLOCKED_OPEN_TIMEOUT_MS = 3e3;
 var _db = null;
 var _openPromise = null;
 var _disabled = false;
+var _trackedSize = null;
 var _pendingWrites = /* @__PURE__ */ new Map();
 /**
 * Convert ArrayBuffer or ArrayBufferView into a standalone ArrayBuffer.
@@ -19535,16 +19536,23 @@ function promisifyRequest(request) {
 	});
 }
 /**
-* Wait for an IDBTransaction to complete.
+* Wait for an IDBTransaction to complete or abort.
+* Captures request errors from bubbling `onerror` without rejecting early,
+* so IndexedDB can abort the transaction and expose `tx.error` (e.g. QuotaExceededError).
 *
 * @param {IDBTransaction} tx
 * @returns {Promise<void>}
 */
 function awaitTransaction(tx) {
 	return new Promise((resolve, reject) => {
+		let capturedError = null;
 		tx.oncomplete = () => resolve();
-		tx.onerror = () => reject(tx.error || /* @__PURE__ */ new Error("IndexedDB transaction failed"));
-		tx.onabort = () => reject(tx.error || /* @__PURE__ */ new Error("IndexedDB transaction aborted"));
+		tx.onerror = (event) => {
+			capturedError = event?.target?.error || tx.error || capturedError;
+		};
+		tx.onabort = () => {
+			reject(tx.error || capturedError || /* @__PURE__ */ new Error("IndexedDB transaction aborted"));
+		};
 	});
 }
 var ResourceCache = class ResourceCache {
@@ -19647,20 +19655,42 @@ var ResourceCache = class ResourceCache {
 		return result;
 	}
 	/**
-	* Compute the expiration timestamp (ms since epoch) from HTTP headers.
+	* Compute the expiration timestamp (ms since epoch) from HTTP headers,
+	* accounting for response age via HTTP `Age` and `Date` headers (RFC 9111).
 	*
 	* @param {string|null|undefined} cacheControlHeader
 	* @param {string|null|undefined} expiresHeader
 	* @param {number} [now=Date.now()]
+	* @param {string|number|null|undefined} [ageHeader=null]
+	* @param {string|null|undefined} [dateHeader=null]
 	* @returns {number|null}
 	*/
-	static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now()) {
+	static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now(), ageHeader = null, dateHeader = null) {
 		const cc = ResourceCache.parseCacheControl(cacheControlHeader);
 		if (cc.noStore || cc.noCache) return null;
-		if (cc.maxAge !== null) return now + cc.maxAge * 1e3;
+		let ageSeconds = 0;
+		if (ageHeader !== null && ageHeader !== void 0 && ageHeader !== "") {
+			const parsedAge = parseInt(String(ageHeader).trim(), 10);
+			if (!Number.isNaN(parsedAge) && parsedAge > 0) ageSeconds = parsedAge;
+		}
+		let dateMs = NaN;
+		if (dateHeader && typeof dateHeader === "string") {
+			dateMs = Date.parse(dateHeader);
+			if (!Number.isNaN(dateMs)) {
+				const apparentAgeSeconds = Math.max(0, (now - dateMs) / 1e3);
+				if (apparentAgeSeconds > ageSeconds) ageSeconds = apparentAgeSeconds;
+			}
+		}
+		if (cc.maxAge !== null) return now + Math.max(0, (cc.maxAge - ageSeconds) * 1e3);
 		if (expiresHeader && typeof expiresHeader === "string") {
-			const parsed = Date.parse(expiresHeader);
-			if (!Number.isNaN(parsed)) return parsed;
+			const parsedExpires = Date.parse(expiresHeader);
+			if (!Number.isNaN(parsedExpires)) {
+				if (!Number.isNaN(dateMs)) {
+					const freshnessLifetimeMs = Math.max(0, parsedExpires - dateMs);
+					return now + Math.max(0, freshnessLifetimeMs - ageSeconds * 1e3);
+				}
+				return parsedExpires;
+			}
 		}
 		return null;
 	}
@@ -19853,7 +19883,7 @@ var ResourceCache = class ResourceCache {
 			if (!db) return false;
 			const now = typeof metadata.cachedAt === "number" ? metadata.cachedAt : Date.now();
 			const cc = ResourceCache.parseCacheControl(metadata.cacheControl);
-			const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now);
+			const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now, metadata.age, metadata.date);
 			let hash = typeof metadata.hash === "string" ? metadata.hash : null;
 			if (!hash && ResourceCache.computeSha256) hash = await computeSha256Hash(buffer);
 			const record = {
@@ -19874,14 +19904,29 @@ var ResourceCache = class ResourceCache {
 				cachedAt: now,
 				lastAccessed: now
 			};
+			const prevSize = await ResourceCache._getExistingSize(db, key);
+			const sizeDelta = record.size - prevSize;
+			if (ResourceCache.maxCacheSize > 0) {
+				await ResourceCache._ensureTrackedSize(db);
+				const projected = _trackedSize + sizeDelta;
+				if (projected > ResourceCache.maxCacheSize) {
+					const excess = projected - ResourceCache.maxCacheSize;
+					const evicted = await ResourceCache._evictOldest(db, excess, key);
+					_trackedSize = Math.max(0, _trackedSize - evicted);
+				}
+			}
 			try {
 				await ResourceCache._putRecord(db, record);
+				if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize + sizeDelta);
 				return true;
 			} catch (err) {
 				if (isQuotaError(err)) {
 					const targetBytes = Math.max(record.size * 2, 1048576);
-					if (await ResourceCache._evictOldest(db, targetBytes) > 0) try {
+					const evicted = await ResourceCache._evictOldest(db, targetBytes, key);
+					if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize - evicted);
+					if (evicted > 0) try {
 						await ResourceCache._putRecord(db, record);
+						if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize + sizeDelta);
 						return true;
 					} catch (retryErr) {
 						console.warn("[ResourceCache] Quota exceeded even after eviction for", normalizedPath, retryErr?.message || retryErr);
@@ -19926,7 +19971,7 @@ var ResourceCache = class ResourceCache {
 			await ResourceCache.delete(normalizedPath, namespace);
 			return false;
 		}
-		const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now);
+		const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now, metadata.age, metadata.date);
 		const updated = {
 			...existing,
 			etag: typeof metadata.etag === "string" && metadata.etag.trim() ? metadata.etag.trim() : existing.etag,
@@ -19959,9 +20004,11 @@ var ResourceCache = class ResourceCache {
 		if (!db) return false;
 		const key = ResourceCache.makeKey(path, namespace);
 		try {
+			const existingSize = _trackedSize !== null ? await ResourceCache._getExistingSize(db, key) : 0;
 			const tx = db.transaction(STORE_NAME, "readwrite");
 			tx.objectStore(STORE_NAME).delete(key);
 			await awaitTransaction(tx);
+			if (_trackedSize !== null && existingSize > 0) _trackedSize = Math.max(0, _trackedSize - existingSize);
 			return true;
 		} catch (err) {
 			console.warn("[ResourceCache] Delete failed for", path, err?.message || err);
@@ -19983,8 +20030,10 @@ var ResourceCache = class ResourceCache {
 			if (!namespace) {
 				store.clear();
 				await awaitTransaction(tx);
+				_trackedSize = 0;
 				return true;
 			}
+			let removedBytes = 0;
 			const index = store.index("byNamespace");
 			const range = typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(namespace) : namespace;
 			await new Promise((resolve, reject) => {
@@ -19992,6 +20041,8 @@ var ResourceCache = class ResourceCache {
 				cursorReq.onsuccess = (event) => {
 					const cursor = event.target.result;
 					if (cursor) {
+						const val = cursor.value;
+						removedBytes += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
 						cursor.delete();
 						cursor.continue();
 					} else resolve();
@@ -19999,6 +20050,7 @@ var ResourceCache = class ResourceCache {
 				cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
 			});
 			await awaitTransaction(tx);
+			if (_trackedSize !== null) _trackedSize = Math.max(0, _trackedSize - removedBytes);
 			return true;
 		} catch (err) {
 			console.warn("[ResourceCache] Clear failed:", err?.message || err);
@@ -20066,7 +20118,53 @@ var ResourceCache = class ResourceCache {
 		}
 		_openPromise = null;
 		_disabled = false;
+		_trackedSize = null;
 		_pendingWrites.clear();
+	}
+	/**
+	* Lazily initialize `_trackedSize` by summing existing records in the resources store.
+	*
+	* @param {IDBDatabase} db
+	* @returns {Promise<number>}
+	*/
+	static async _ensureTrackedSize(db) {
+		if (_trackedSize !== null) return _trackedSize;
+		let total = 0;
+		try {
+			const store = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME);
+			await new Promise((resolve, reject) => {
+				const cursorReq = store.openCursor();
+				cursorReq.onsuccess = (event) => {
+					const cursor = event.target.result;
+					if (cursor) {
+						const val = cursor.value;
+						total += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
+						cursor.continue();
+					} else resolve();
+				};
+				cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Size scan cursor failed"));
+			});
+		} catch (_err) {
+			total = 0;
+		}
+		_trackedSize = total;
+		return _trackedSize;
+	}
+	/**
+	* Return the stored byte size of an existing record, or 0 if not present.
+	*
+	* @param {IDBDatabase} db
+	* @param {string} key
+	* @returns {Promise<number>}
+	*/
+	static async _getExistingSize(db, key) {
+		try {
+			const existing = await promisifyRequest(db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(key));
+			if (!existing) return 0;
+			return typeof existing.size === "number" ? existing.size : existing.data?.byteLength || 0;
+		} catch (_err) {
+			return 0;
+		}
 	}
 	/**
 	* Internal helper to write a record in a single readwrite transaction.
@@ -20085,9 +20183,10 @@ var ResourceCache = class ResourceCache {
 	*
 	* @param {IDBDatabase} db
 	* @param {number} targetBytes
+	* @param {string|null} [excludeKey=null]
 	* @returns {Promise<number>} number of evicted bytes
 	*/
-	static async _evictOldest(db, targetBytes) {
+	static async _evictOldest(db, targetBytes, excludeKey = null) {
 		let freed = 0;
 		try {
 			const tx = db.transaction(STORE_NAME, "readwrite");
@@ -20098,6 +20197,10 @@ var ResourceCache = class ResourceCache {
 					const cursor = event.target.result;
 					if (cursor && freed < targetBytes) {
 						const val = cursor.value;
+						if (excludeKey && val.key === excludeKey) {
+							cursor.continue();
+							return;
+						}
 						freed += typeof val.size === "number" ? val.size : val.data?.byteLength || 0;
 						cursor.delete();
 						cursor.continue();
@@ -20148,6 +20251,8 @@ function extractFetchHeaders(headers) {
 		cacheControl: headers.get("cache-control"),
 		expires: headers.get("expires"),
 		lastModified: headers.get("last-modified"),
+		age: headers.get("age"),
+		date: headers.get("date"),
 		contentType: headers.get("content-type") || ""
 	};
 }
@@ -20186,6 +20291,8 @@ function fetchRemoteResource(url, etag) {
 				cacheControl: xhr.getResponseHeader("Cache-Control"),
 				expires: xhr.getResponseHeader("Expires"),
 				lastModified: xhr.getResponseHeader("Last-Modified"),
+				age: xhr.getResponseHeader("Age"),
+				date: xhr.getResponseHeader("Date"),
 				contentType: xhr.getResponseHeader("Content-Type") || ""
 			};
 			if (xhr.status === 304) resolve({
@@ -20471,7 +20578,9 @@ var FileManager = class FileManager {
 					etag: response.headers.etag,
 					cacheControl: response.headers.cacheControl,
 					expires: response.headers.expires,
-					lastModified: response.headers.lastModified
+					lastModified: response.headers.lastModified,
+					age: response.headers.age,
+					date: response.headers.date
 				}, namespace);
 				return { buffer: cachedEntry.data };
 			}
@@ -20490,6 +20599,8 @@ var FileManager = class FileManager {
 				cacheControl: response.headers.cacheControl,
 				expires: response.headers.expires,
 				lastModified: response.headers.lastModified,
+				age: response.headers.age,
+				date: response.headers.date,
 				source: "remote"
 			}, namespace);
 			FileSystem.saveFile(filename, response.buffer);

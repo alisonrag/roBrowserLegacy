@@ -464014,7 +464014,7 @@ var init_MapEngine = __esmMin((() => {
 		/**
 		* Connect to Map Server
 		*
-		* @param {number} IP
+		* @param {number|string} ip
 		* @param {number} port
 		* @param {string} mapName
 		*/
@@ -464024,7 +464024,7 @@ var init_MapEngine = __esmMin((() => {
 			_exitTimer = null;
 			const forceAddress = Configs.get("forceUseAddress");
 			const server_info = Configs.getServer();
-			const current_ip = forceAddress ? server_info.address : Network.utils.longToIP(ip);
+			const current_ip = forceAddress ? server_info.address : typeof ip === "string" ? ip : Network.utils.longToIP(ip);
 			Network.connect(current_ip, port, (success) => {
 				MapRenderer.currentMap = "";
 				if (!success) {
@@ -472984,7 +472984,7 @@ function sendOtpCode(otp) {
 function promptOtpCode() {
 	WinLoading.remove();
 	InputBox_default.append();
-	InputBox_default.setType("text", false);
+	InputBox_default.setType("text", true);
 	InputBox_default.onSubmitRequest = (value) => {
 		InputBox_default.remove();
 		WinLoading.append();
@@ -472997,6 +472997,10 @@ function promptOtpCode() {
 * @param {object} pkt - PACKET.AC.OTP_TOKEN
 */
 function onOtpTokenReceived(pkt) {
+	if (Configs.get("loginMode") !== "token") {
+		console.warn("[LOGIN] Ignoring unexpected 0x0AE3 OTP packet outside token login mode");
+		return;
+	}
 	const loginType = pkt.login_type;
 	if (loginType === 0) {
 		Network.expectClose();

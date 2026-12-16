@@ -19082,6 +19082,12 @@ var _available = !!(self.requestFileSystemSync || self.webkitRequestFileSystemSy
 */
 var _save = false;
 /**
+* Marker written to FileSystem root when a FullClient upload completes,
+* distinguishing uploaded local FullClient files from legacy HTTP downloads.
+*/
+var _fullClientMarker = ".fullclient-uploaded";
+var _hasUploadedFullClient = false;
+/**
 * Chromium's FileSystem may refuse a name outside printable ASCII
 * (SecurityError), as the client's Korean folders: those characters and `%`
 * are stored percent-encoded. A surrogate pair is encoded as one character.
@@ -19201,6 +19207,10 @@ function processUpload(index) {
 		for (i = 0, count = entries.length; i < count; ++i) entries[i].moveTo(_fs_sync.root, entries[i].name);
 		tmpDir.removeRecursively();
 		_files.length = 0;
+		try {
+			_fs_sync.root.getFile(_fullClientMarker, { create: true });
+			_hasUploadedFullClient = true;
+		} catch (_e) {}
 		trigger("onuploaded");
 		return;
 	}
@@ -19271,6 +19281,15 @@ function trigger(eventname) {
 	if (_events[eventname]) _events[eventname].apply(null, Array.prototype.slice.call(arguments, 1));
 }
 var FileSystem = class FileSystem {
+	/**
+	* Check whether FileSystem holds user-uploaded FullClient files (as opposed to
+	* legacy HTTP downloads saved via saveFiles).
+	*
+	* @returns {boolean}
+	*/
+	static hasFullClient() {
+		return _files.length > 0 || _hasUploadedFullClient;
+	}
 	/**
 	* Bind an event
 	*
@@ -19412,6 +19431,7 @@ var FileSystem = class FileSystem {
 	static cleanup() {
 		let i, count;
 		const entries = _fs_sync.root.createReader().readEntries();
+		_hasUploadedFullClient = false;
 		let retryCount = 0;
 		const maxRetries = 3;
 		function removeWithRetry(entry, callback) {
@@ -19455,6 +19475,11 @@ var FileSystem = class FileSystem {
 				FileSystem.cleanup();
 				buildHierarchy();
 				processUpload(0);
+			} else try {
+				const marker = _fs_sync.root.getFile(_fullClientMarker, { create: false });
+				_hasUploadedFullClient = !!(marker && marker.isFile);
+			} catch (_e) {
+				_hasUploadedFullClient = false;
 			}
 			_save = save;
 			trigger("onready");
@@ -19591,26 +19616,33 @@ var ResourceCache = class ResourceCache {
 	*/
 	static computeSha256 = true;
 	/**
-	* Normalize a game resource path for consistent cache lookup.
+	* Normalize a game resource path for consistent cache lookup while preserving path case
+	* (required for case-sensitive HTTP hosts).
 	*
 	* @param {string} filename
 	* @returns {string}
 	*/
 	static normalizePath(filename) {
 		if (typeof filename !== "string") return "";
-		return filename.trim().replace(/\\/g, "/").replace(/^(\.\/|\/)+/, "").replace(/\/{2,}/g, "/").toLowerCase();
+		return filename.trim().replace(/\\/g, "/").replace(/^(\.\/|\/)+/, "").replace(/\/{2,}/g, "/");
 	}
 	/**
 	* Build a cache namespace from the remote client URL and optional version/scope.
+	* Resolves relative asset bases against the active worker/window location so
+	* separate installations on the same origin do not share a namespace.
 	*
 	* @param {string} [remoteClient='']
 	* @param {string|number} [version='']
+	* @param {string} [baseHref]
 	* @returns {string}
 	*/
-	static buildNamespace(remoteClient = "", version = "") {
+	static buildNamespace(remoteClient = "", version = "", baseHref = typeof self !== "undefined" && self.location ? self.location.href : void 0) {
 		let base = typeof remoteClient === "string" ? remoteClient.trim() : "";
 		if (!base) base = "/client/";
 		else if (!base.endsWith("/")) base += "/";
+		if (baseHref && typeof URL !== "undefined") try {
+			base = new URL(base, baseHref).href;
+		} catch (_e) {}
 		const ver = version !== void 0 && version !== null ? String(version).trim() : "";
 		return ver ? `${base}|v=${ver}` : base;
 	}
@@ -20554,19 +20586,24 @@ var FileManager = class FileManager {
 			callback(fs.readFileSync(filename));
 			return;
 		}
+		const searchGameFilesOrRemote = () => {
+			const path = filename.replace(/\//g, "\\");
+			const fileList = FileManager.gameFiles;
+			const count = fileList.length;
+			for (let i = 0; i < count; ++i) if (fileList[i].getFile(path, callback)) return;
+			FileManager.getHTTP(filename, callback);
+		};
+		if (!(!(FileManager.enableResourceCache && ResourceCache.isAvailable()) || FileSystem.hasFullClient() || FileManager.gameFiles.length > 0)) {
+			searchGameFilesOrRemote();
+			return;
+		}
 		FileSystem.getFile(filename, function onFound(file) {
 			const reader = new FileReader();
 			reader.onloadend = function onLoad(event) {
 				callback(event.target.result);
 			};
 			reader.readAsArrayBuffer(file);
-		}, function onNotFound() {
-			const path = filename.replace(/\//g, "\\");
-			const fileList = FileManager.gameFiles;
-			const count = fileList.length;
-			for (let i = 0; i < count; ++i) if (fileList[i].getFile(path, callback)) return;
-			FileManager.getHTTP(filename, callback);
-		});
+		}, searchGameFilesOrRemote);
 	}
 	/**
 	* Trying to load a file from the remote host
@@ -20681,7 +20718,7 @@ var FileManager = class FileManager {
 				date: response.headers.date,
 				source: "remote"
 			}, namespace);
-			FileSystem.saveFile(filename, response.buffer);
+			else FileSystem.saveFile(filename, response.buffer);
 			return { buffer: response.buffer };
 		}
 		return {
@@ -21532,7 +21569,7 @@ onmessage = function receive(event) {
 			FileManager.remoteClient = msg.data;
 			break;
 		case "CLIENT_INIT":
-			if (msg.data.cacheVersion !== void 0) FileManager.cacheVersion = msg.data.cacheVersion || "";
+			if (msg.data.cacheVersion !== void 0) FileManager.cacheVersion = msg.data.cacheVersion ?? "";
 			if (msg.data.enableResourceCache !== void 0) FileManager.enableResourceCache = !!msg.data.enableResourceCache;
 			FileSystem.bind("onprogress", function(progress) {
 				postMessage({
@@ -21567,7 +21604,7 @@ onmessage = function receive(event) {
 			FileManager.filesAlias = msg.data;
 			break;
 		case "SET_CACHE_VERSION":
-			FileManager.cacheVersion = msg.data || "";
+			FileManager.cacheVersion = msg.data ?? "";
 			break;
 		case "CLEAR_RESOURCE_CACHE":
 			FileManager.clearCache(!!msg.data?.currentNamespaceOnly).then((result) => {

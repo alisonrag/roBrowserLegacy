@@ -191022,6 +191022,10 @@ function processUpload(index) {
 		for (i = 0, count = entries.length; i < count; ++i) entries[i].moveTo(_fs_sync.root, entries[i].name);
 		tmpDir.removeRecursively();
 		_files.length = 0;
+		try {
+			_fs_sync.root.getFile(_fullClientMarker, { create: true });
+			_hasUploadedFullClient = true;
+		} catch (_e) {}
 		trigger("onuploaded");
 		return;
 	}
@@ -191091,7 +191095,7 @@ function buildHierarchy() {
 function trigger(eventname) {
 	if (_events[eventname]) _events[eventname].apply(null, Array.prototype.slice.call(arguments, 1));
 }
-var _files, _clientSize, _streamOffset, _events, _fs_sync, _fs$1, _available, _save, _storeDir, _writeDir, _writeCount, _unsafeChars, FileSystem;
+var _files, _clientSize, _streamOffset, _events, _fs_sync, _fs$1, _available, _save, _fullClientMarker, _hasUploadedFullClient, _storeDir, _writeDir, _writeCount, _unsafeChars, FileSystem;
 var init_FileSystem$1 = __esmMin((() => {
 	_files = [];
 	_clientSize = 0;
@@ -191099,11 +191103,22 @@ var init_FileSystem$1 = __esmMin((() => {
 	_events = {};
 	_available = !!(self.requestFileSystemSync || self.webkitRequestFileSystemSync);
 	_save = false;
+	_fullClientMarker = ".fullclient-uploaded";
+	_hasUploadedFullClient = false;
 	_storeDir = "cache-v2/";
 	_writeDir = "cache-write/";
 	_writeCount = 0;
 	_unsafeChars = /[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\x20-\x7e]|%/g;
 	FileSystem = class FileSystem {
+		/**
+		* Check whether FileSystem holds user-uploaded FullClient files (as opposed to
+		* legacy HTTP downloads saved via saveFiles).
+		*
+		* @returns {boolean}
+		*/
+		static hasFullClient() {
+			return _files.length > 0 || _hasUploadedFullClient;
+		}
 		/**
 		* Bind an event
 		*
@@ -191245,6 +191260,7 @@ var init_FileSystem$1 = __esmMin((() => {
 		static cleanup() {
 			let i, count;
 			const entries = _fs_sync.root.createReader().readEntries();
+			_hasUploadedFullClient = false;
 			let retryCount = 0;
 			const maxRetries = 3;
 			function removeWithRetry(entry, callback) {
@@ -191288,6 +191304,11 @@ var init_FileSystem$1 = __esmMin((() => {
 					FileSystem.cleanup();
 					buildHierarchy();
 					processUpload(0);
+				} else try {
+					const marker = _fs_sync.root.getFile(_fullClientMarker, { create: false });
+					_hasUploadedFullClient = !!(marker && marker.isFile);
+				} catch (_e) {
+					_hasUploadedFullClient = false;
 				}
 				_save = save;
 				trigger("onready");
@@ -191418,26 +191439,33 @@ var init_ResourceCache = __esmMin((() => {
 		*/
 		static computeSha256 = true;
 		/**
-		* Normalize a game resource path for consistent cache lookup.
+		* Normalize a game resource path for consistent cache lookup while preserving path case
+		* (required for case-sensitive HTTP hosts).
 		*
 		* @param {string} filename
 		* @returns {string}
 		*/
 		static normalizePath(filename) {
 			if (typeof filename !== "string") return "";
-			return filename.trim().replace(/\\/g, "/").replace(/^(\.\/|\/)+/, "").replace(/\/{2,}/g, "/").toLowerCase();
+			return filename.trim().replace(/\\/g, "/").replace(/^(\.\/|\/)+/, "").replace(/\/{2,}/g, "/");
 		}
 		/**
 		* Build a cache namespace from the remote client URL and optional version/scope.
+		* Resolves relative asset bases against the active worker/window location so
+		* separate installations on the same origin do not share a namespace.
 		*
 		* @param {string} [remoteClient='']
 		* @param {string|number} [version='']
+		* @param {string} [baseHref]
 		* @returns {string}
 		*/
-		static buildNamespace(remoteClient = "", version = "") {
+		static buildNamespace(remoteClient = "", version = "", baseHref = typeof self !== "undefined" && self.location ? self.location.href : void 0) {
 			let base = typeof remoteClient === "string" ? remoteClient.trim() : "";
 			if (!base) base = "/client/";
 			else if (!base.endsWith("/")) base += "/";
+			if (baseHref && typeof URL !== "undefined") try {
+				base = new URL(base, baseHref).href;
+			} catch (_e) {}
 			const ver = version !== void 0 && version !== null ? String(version).trim() : "";
 			return ver ? `${base}|v=${ver}` : base;
 		}
@@ -192375,19 +192403,24 @@ var init_FileManager = __esmMin((() => {
 				callback(fs.readFileSync(filename));
 				return;
 			}
+			const searchGameFilesOrRemote = () => {
+				const path = filename.replace(/\//g, "\\");
+				const fileList = FileManager.gameFiles;
+				const count = fileList.length;
+				for (let i = 0; i < count; ++i) if (fileList[i].getFile(path, callback)) return;
+				FileManager.getHTTP(filename, callback);
+			};
+			if (!(!(FileManager.enableResourceCache && ResourceCache.isAvailable()) || FileSystem.hasFullClient() || FileManager.gameFiles.length > 0)) {
+				searchGameFilesOrRemote();
+				return;
+			}
 			FileSystem.getFile(filename, function onFound(file) {
 				const reader = new FileReader();
 				reader.onloadend = function onLoad(event) {
 					callback(event.target.result);
 				};
 				reader.readAsArrayBuffer(file);
-			}, function onNotFound() {
-				const path = filename.replace(/\//g, "\\");
-				const fileList = FileManager.gameFiles;
-				const count = fileList.length;
-				for (let i = 0; i < count; ++i) if (fileList[i].getFile(path, callback)) return;
-				FileManager.getHTTP(filename, callback);
-			});
+			}, searchGameFilesOrRemote);
 		}
 		/**
 		* Trying to load a file from the remote host
@@ -192502,7 +192535,7 @@ var init_FileManager = __esmMin((() => {
 					date: response.headers.date,
 					source: "remote"
 				}, namespace);
-				FileSystem.saveFile(filename, response.buffer);
+				else FileSystem.saveFile(filename, response.buffer);
 				return { buffer: response.buffer };
 			}
 			return {
@@ -406156,8 +406189,8 @@ var init_ParsedTableCache = __esmMin((() => {
 		* @returns {string}
 		*/
 		static normalizeSourceKey(sourceKey) {
-			if (Array.isArray(sourceKey)) return sourceKey.map((p) => ResourceCache.normalizePath(p)).join("|");
-			return ResourceCache.normalizePath(sourceKey);
+			if (Array.isArray(sourceKey)) return sourceKey.map((p) => ResourceCache.normalizePath(p).toLowerCase()).join("|");
+			return ResourceCache.normalizePath(sourceKey).toLowerCase();
 		}
 		/**
 		* Build the primary IndexedDB key for a parsed table entry.
@@ -406285,9 +406318,10 @@ var init_ParsedTableCache = __esmMin((() => {
 		* @param {number} [options.parserVersion=1] - Bump when parser output schema changes
 		* @param {string} [options.namespace] - Cache namespace (defaults to remoteClient + cacheVersion)
 		* @param {function(): Promise<any>|any} options.parse - Parser callback invoked on cache miss
+		* @param {function(any): boolean} [options.shouldCache] - Optional predicate; returning false skips caching and removes any stale entry
 		* @returns {Promise<{data: any, fromCache: boolean, hash: string|null}>}
 		*/
-		static async getOrParse({ tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse }) {
+		static async getOrParse({ tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse, shouldCache }) {
 			if (!ParsedTableCache.isEnabled()) return {
 				data: await parse(),
 				fromCache: false,
@@ -406309,7 +406343,8 @@ var init_ParsedTableCache = __esmMin((() => {
 				console.warn("[ParsedTableCache] Lookup failed, falling back to parser:", err?.message || err);
 			}
 			const data = await parse();
-			if (hash && data !== null && data !== void 0) ParsedTableCache.set({
+			if (!(typeof shouldCache === "function" ? !!shouldCache(data) : true)) ParsedTableCache.delete(tableId, sourceKey, charpage, namespace);
+			else if (hash && data !== null && data !== void 0) ParsedTableCache.set({
 				tableId,
 				sourceKey,
 				charpage,
@@ -406332,6 +406367,31 @@ var init_ParsedTableCache = __esmMin((() => {
 		static async flush() {
 			if (_pendingWrites.size === 0) return;
 			await Promise.allSettled(Array.from(_pendingWrites.values(), (entry) => entry.promise));
+		}
+		/**
+		* Delete a single cached parsed table entry.
+		*
+		* @param {string} tableId
+		* @param {string|string[]} sourceKey
+		* @param {string} [charpage='default']
+		* @param {string} [namespace]
+		* @returns {Promise<boolean>}
+		*/
+		static async delete(tableId, sourceKey, charpage = "default", namespace = ParsedTableCache.getDefaultNamespace()) {
+			const db = await ResourceCache.open();
+			if (!db) return false;
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return false;
+			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, charpage);
+			try {
+				const tx = db.transaction(storeName, "readwrite");
+				tx.objectStore(storeName).delete(key);
+				await awaitTransaction(tx);
+				return true;
+			} catch (err) {
+				console.warn("[ParsedTableCache] Delete failed for", tableId, err?.message || err);
+				return false;
+			}
 		}
 		/**
 		* Clear cached parsed tables for a specific tableId, or all parsed tables if omitted.
@@ -406732,16 +406792,21 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 				if (!buffer || !(buffer.byteLength > 0)) return;
 				const userCharpage = resolveUserCharpage();
+				let hasExternalDeps = false;
 				const { data: parsedItems, fromCache } = await ParsedTableCache.getOrParse({
 					tableId: "itemInfo",
 					sourceKey: filename,
 					buffers: [buffer],
 					charpage: userCharpage,
 					parserVersion: ITEM_INFO_PARSER_VERSION,
+					shouldCache: () => !hasExternalDeps,
 					parse: async () => {
 						console.log("Loading file \"" + filename + "\"...");
 						const fileItems = {};
 						const ctx = lua.ctx;
+						ctx.MarkItemInfoHasDeps = () => {
+							hasExternalDeps = true;
+						};
 						ctx.AddItem = (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
 							fileItems[ItemID] = {
 								unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
@@ -406779,9 +406844,34 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							return 1;
 						};
 						let mounted = false;
+						let loadersWrapped = false;
 						try {
 							try {
-								lua.doStringSync("tbl = nil");
+								lua.doStringSync(`
+										tbl = nil
+										__ro_orig_require = require
+										__ro_orig_dofile = dofile
+										__ro_orig_loadfile = loadfile
+										if type(__ro_orig_require) == "function" then
+											require = function(...)
+												MarkItemInfoHasDeps()
+												return __ro_orig_require(...)
+											end
+										end
+										if type(__ro_orig_dofile) == "function" then
+											dofile = function(...)
+												MarkItemInfoHasDeps()
+												return __ro_orig_dofile(...)
+											end
+										end
+										if type(__ro_orig_loadfile) == "function" then
+											loadfile = function(...)
+												MarkItemInfoHasDeps()
+												return __ro_orig_loadfile(...)
+											end
+										end
+									`);
+								loadersWrapped = true;
 							} catch (_e) {}
 							lua.mountFile(filename, buffer);
 							mounted = true;
@@ -406840,7 +406930,16 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 								lua.unmountFile(filename);
 							} catch (_e) {}
 							try {
-								lua.doStringSync("tbl = nil");
+								if (loadersWrapped) lua.doStringSync(`
+											if __ro_orig_require ~= nil then require = __ro_orig_require end
+											if __ro_orig_dofile ~= nil then dofile = __ro_orig_dofile end
+											if __ro_orig_loadfile ~= nil then loadfile = __ro_orig_loadfile end
+											__ro_orig_require = nil
+											__ro_orig_dofile = nil
+											__ro_orig_loadfile = nil
+											tbl = nil
+										`);
+								else lua.doStringSync("tbl = nil");
 							} catch (_e) {}
 						}
 						return fileItems;
@@ -435727,7 +435826,7 @@ function savingFiles(files) {
 			grfList: Configs.get("grfList") || "DATA.INI",
 			save: !!Configs.get("saveFiles"),
 			quota,
-			cacheVersion: Configs.get("cacheVersion") || "",
+			cacheVersion: Configs.get("cacheVersion") ?? "",
 			enableResourceCache: Configs.get("resourceCache", true)
 		}, (...args) => Client.onFilesLoaded(...args));
 	});
@@ -435987,7 +436086,7 @@ var init_Client = __esmMin((() => {
 		* @param {string|number} version
 		*/
 		static setCacheVersion(version) {
-			Thread.send("SET_CACHE_VERSION", version || "");
+			Thread.send("SET_CACHE_VERSION", version ?? "");
 		}
 		/**
 		* Clear persistent cached remote resources.

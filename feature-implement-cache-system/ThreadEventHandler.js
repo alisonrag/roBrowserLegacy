@@ -19097,6 +19097,11 @@ var _hasUploadedFullClient = false;
 */
 var _storeDir = "cache-v2/";
 /**
+* Separate directory for legacy HTTP fallback downloads saved via `saveFile()`,
+* keeping them isolated from user-uploaded FullClient files in `_storeDir`.
+*/
+var _httpCacheDir = "http-cache-v1/";
+/**
 * A file is written here first, then moved over its name: a failed write
 * never leaves an empty or half-replaced file under that name.
 */
@@ -19121,6 +19126,13 @@ function encodeChar(char) {
 */
 function toStoredPath(path) {
 	return _storeDir + path.replace(_unsafeChars, encodeChar);
+}
+/**
+* @param {string} path
+* @returns {string} the name an HTTP fallback download is stored under
+*/
+function toHttpCachePath(path) {
+	return _httpCacheDir + path.replace(_unsafeChars, encodeChar);
 }
 /**
 * @param {string} name
@@ -19329,10 +19341,12 @@ var FileSystem = class FileSystem {
 	* Get a file in FileSystem (async)
 	*
 	* @param {string} filename
-	* @param {function} once loaded
-	* @param {function} callback if not found
+	* @param {function} onload - once loaded
+	* @param {function} onerror - callback if not found
+	* @param {object} [options={}]
+	* @param {boolean} [options.skipHttpCache=false] - Bypass HTTP fallback directory (`http-cache-v1/`)
 	*/
-	static getFile(filename, onload, onerror) {
+	static getFile(filename, onload, onerror, options = {}) {
 		filename = filename.replace(/\\/g, "/");
 		if (!_available || _files.length) {
 			let i;
@@ -19344,7 +19358,11 @@ var FileSystem = class FileSystem {
 			onerror();
 			return;
 		}
-		const paths = [toStoredPath(filename), filename];
+		const paths = options && options.skipHttpCache ? [toStoredPath(filename), filename] : [
+			toStoredPath(filename),
+			filename,
+			toHttpCachePath(filename)
+		];
 		function tryPath(i) {
 			if (i >= paths.length) {
 				onerror();
@@ -19371,7 +19389,7 @@ var FileSystem = class FileSystem {
 	*/
 	static saveFile(filePath, buffer) {
 		if (!_save || !_available) return;
-		const filename = toStoredPath(filePath.replace(/\\/g, "/"));
+		const filename = toHttpCachePath(filePath.replace(/\\/g, "/"));
 		const directories = filename.split("/");
 		const name = directories.pop();
 		let path = "";
@@ -20593,17 +20611,14 @@ var FileManager = class FileManager {
 			for (let i = 0; i < count; ++i) if (fileList[i].getFile(path, callback)) return;
 			FileManager.getHTTP(filename, callback);
 		};
-		if (!(!(FileManager.enableResourceCache && ResourceCache.isAvailable()) || FileSystem.hasFullClient() || FileManager.gameFiles.length > 0)) {
-			searchGameFilesOrRemote();
-			return;
-		}
+		const usePersistentCache = FileManager.enableResourceCache && ResourceCache.isAvailable();
 		FileSystem.getFile(filename, function onFound(file) {
 			const reader = new FileReader();
 			reader.onloadend = function onLoad(event) {
 				callback(event.target.result);
 			};
 			reader.readAsArrayBuffer(file);
-		}, searchGameFilesOrRemote);
+		}, searchGameFilesOrRemote, { skipHttpCache: usePersistentCache });
 	}
 	/**
 	* Trying to load a file from the remote host

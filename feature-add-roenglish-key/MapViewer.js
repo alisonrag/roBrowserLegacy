@@ -367944,6 +367944,9 @@ function createSystemDatabase(DB, getUserCharpage) {
 							return 1;
 						};
 						try {
+							try {
+								lua.doStringSync("QuestInfoList = nil");
+							} catch (_e) {}
 							lua.mountFile(filename, buffer);
 							await lua.doFile(filename);
 							lua.doStringSync(`
@@ -367992,10 +367995,16 @@ function createSystemDatabase(DB, getUserCharpage) {
 										end
 										return true, "good"
 									end
-									main_quest()
+									local ok, err = main_quest()
+									if not ok then
+										error(err)
+									end
 								`);
 						} finally {
 							lua.unmountFile(filename);
+							try {
+								lua.doStringSync("QuestInfoList = nil");
+							} catch (_e) {}
 						}
 						return quests;
 					}

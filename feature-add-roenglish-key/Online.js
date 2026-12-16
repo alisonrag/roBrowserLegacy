@@ -393797,7 +393797,14 @@ function createDBLoadPlan(DB, context) {
 		loadExternalSettings(DB.LUA_PATH + "service_korea/externalsettings_kr.lub", null, onLoad());
 		PrivateAirship.reset();
 		if (PACKETVER.value >= 20180321) tryLoadLuaAliases(loadPrivateAirship, getSystemAliases("System/PrivateAirplane.lub", usingEnglishProject, ["System/PrivateAirplane_True.lub"]), null, onLoad());
-		tryLoadLuaAliases(loadTownInfoFile, getSystemFileCandidates("System/Towninfo.lub", usingEnglishProject), null, onLoad());
+		const onTownInfoEnd = onLoad();
+		const standardTownFiles = getSystemFileCandidates("System/Towninfo.lub", false);
+		if (usingEnglishProject) {
+			const englishTownFiles = getEnglishProjectAliases("System/Towninfo.lub");
+			tryLoadLuaAliases(loadTownInfoFile, standardTownFiles, null, () => {
+				tryLoadLuaAliases(loadTownInfoFile, englishTownFiles, null, onTownInfoEnd);
+			});
+		} else tryLoadLuaAliases(loadTownInfoFile, standardTownFiles, null, onTownInfoEnd);
 		loadTable("data/metalprocessitemlist.txt", "#", 2, legacyItemRows.processitemlist, onLoad(), true);
 		loadTable("data/num2cardillustnametable.txt", "#", 2, legacyItemRows.illustResourcesName, onLoad());
 		loadTable("data/cardprefixnametable.txt", "#", 2, legacyItemRows.prefixName, onLoad(), true);
@@ -420354,8 +420361,13 @@ var init_TownInfo = __esmMin((() => {
 	];
 }));
 // src/DB/Map/MapDatabase.js
+function getMapInfoEntry(mapname) {
+	if (Object.prototype.hasOwnProperty.call(LoadedMapInfo, mapname)) return LoadedMapInfo[mapname];
+	return MapInfo[mapname] || null;
+}
 function resetLoadedMapNames() {
 	loadedDisplayNames.clear();
+	for (const key of Object.keys(LoadedMapInfo)) delete LoadedMapInfo[key];
 }
 function mergeLoadedTownInfo(parsedTowns) {
 	if (parsedTowns && typeof parsedTowns === "object") Object.assign(LoadedTownInfo, parsedTowns);
@@ -420374,10 +420386,10 @@ function attachMapName(key, map) {
 		enumerable: true,
 		configurable: true,
 		get() {
-			return loadedDisplayNames.has(key) && MapInfo[key] && MapInfo[key].displayName || state.legacyName || builtInDisplayNames.get(key);
+			return loadedDisplayNames.has(key) && LoadedMapInfo[key] && LoadedMapInfo[key].displayName || state.legacyName || builtInDisplayNames.get(key);
 		},
 		set(value) {
-			if (loadedDisplayNames.has(key) && MapInfo[key] && MapInfo[key].displayName) MapInfo[key].displayName = value;
+			if (loadedDisplayNames.has(key) && LoadedMapInfo[key] && LoadedMapInfo[key].displayName) LoadedMapInfo[key].displayName = value;
 			else state.legacyName = value;
 		}
 	});
@@ -420407,9 +420419,10 @@ function createMapDatabase(DB, getUserCharpage) {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 				const ctx = instance.ctx;
 				const userCharpage = resolveUserCharpage();
+				const parsedMapInfo = {};
 				ctx.AddMapDisplayName = (name, displayName, notify_enter) => {
 					const decoded_name = userStringDecoder.decode(name);
-					MapInfo[decoded_name] = {
+					parsedMapInfo[decoded_name] = {
 						displayName: userStringDecoder.decode(displayName, userCharpage),
 						notifyEnter: notify_enter,
 						signName: {
@@ -420418,14 +420431,13 @@ function createMapDatabase(DB, getUserCharpage) {
 						},
 						backgroundBmp: null
 					};
-					loadedDisplayNames.add(decoded_name);
 					return 1;
 				};
 				ctx.AddMapSignName = (name, subTitle, mainTitle) => {
 					const decoded_name = userStringDecoder.decode(name);
 					const decoded_subTitle = subTitle && subTitle.length > 1 ? userStringDecoder.decode(subTitle, userCharpage) : null;
 					const decoded_mainTitle = mainTitle && mainTitle.length > 1 ? userStringDecoder.decode(mainTitle, userCharpage) : null;
-					MapInfo[decoded_name].signName = {
+					if (parsedMapInfo[decoded_name]) parsedMapInfo[decoded_name].signName = {
 						subTitle: decoded_subTitle,
 						mainTitle: decoded_mainTitle
 					};
@@ -420433,12 +420445,16 @@ function createMapDatabase(DB, getUserCharpage) {
 				};
 				ctx.AddMapBackgroundBmp = (name, backgroundBmp) => {
 					const decoded_name = userStringDecoder.decode(name);
-					MapInfo[decoded_name].backgroundBmp = backgroundBmp ? userStringDecoder.decode(backgroundBmp) : "field";
+					if (parsedMapInfo[decoded_name]) parsedMapInfo[decoded_name].backgroundBmp = backgroundBmp ? userStringDecoder.decode(backgroundBmp) : "field";
 					return 1;
 				};
 				instance.mountFile(filename, buffer);
 				await instance.doFile(filename);
 				instance.doStringSync("main()");
+				for (const [key, info] of Object.entries(parsedMapInfo)) {
+					LoadedMapInfo[key] = info;
+					loadedDisplayNames.add(key);
+				}
 				updateMapTable();
 				success = true;
 			} catch (error) {
@@ -420495,7 +420511,7 @@ function createMapDatabase(DB, getUserCharpage) {
 			return name;
 		}
 		static getMapInfo(mapname) {
-			return MapInfo[mapname] || null;
+			return getMapInfoEntry(mapname);
 		}
 		static isIndoor(mapname) {
 			if (mapname === void 0) return -1;
@@ -420515,7 +420531,7 @@ function createMapDatabase(DB, getUserCharpage) {
 		setMapAlias
 	};
 }
-var MapTable, LoadedTownInfo, mapNames, loadedDisplayNames, builtInDisplayNames;
+var MapTable, LoadedMapInfo, LoadedTownInfo, mapNames, loadedDisplayNames, builtInDisplayNames;
 var init_MapDatabase = __esmMin((() => {
 	init_Client();
 	init_CodepageManager();
@@ -420523,6 +420539,7 @@ var init_MapDatabase = __esmMin((() => {
 	init_MapTable();
 	init_TownInfo();
 	MapTable = {};
+	LoadedMapInfo = {};
 	LoadedTownInfo = {};
 	mapNames = /* @__PURE__ */ new WeakMap();
 	loadedDisplayNames = /* @__PURE__ */ new Set();
@@ -421073,7 +421090,7 @@ function findWorldMapEntry(mapName) {
 }
 function getNavigationMapDisplayName(mapName) {
 	const normalizedMap = normalizeNaviMapName(mapName);
-	const mapInfo = MapInfo[normalizedMap + ".rsw"] || MapInfo[normalizedMap] || null;
+	const mapInfo = getMapInfoEntry(normalizedMap + ".rsw") || getMapInfoEntry(normalizedMap);
 	if (mapInfo && mapInfo.displayName) return mapInfo.displayName;
 	const worldMapEntry = findWorldMapEntry(normalizedMap);
 	if (worldMapEntry && worldMapEntry.name) return worldMapEntry.name;
@@ -421403,7 +421420,7 @@ var NaviMapTable, NaviMobTable, navigationMobRowsByMap, NaviNpcTable, NaviLinkTa
 var init_NavigationSystem = __esmMin((() => {
 	init_Configs();
 	init_WorldMap$3();
-	init_MapTable();
+	init_MapDatabase();
 	init_NavigationEra();
 	NaviMapTable = [];
 	NaviMobTable = [];

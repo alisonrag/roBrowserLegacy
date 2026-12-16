@@ -252587,7 +252587,13 @@ do
 				return callable(...)
 			end
 		end
-		local co = coroutine.create(fn)
+		local ok_co, co = _raw_pcall(coroutine.create, fn)
+		if not ok_co then
+			local native_fn = fn
+			co = coroutine.create(function(...)
+				return native_fn(...)
+			end)
+		end
 		local args = pack_vararg(...)
 		while true do
 			local res = pack_vararg(coroutine.resume(co, unpack(args, 1, args.n)))
@@ -252719,7 +252725,9 @@ do
 		for i = 1, #searchers do
 			local searcher = searchers[i]
 			if type(searcher) == 'function' then
-				local ok, res = pcall(searcher, modname)
+				local ok, res = pcall(function()
+					return searcher(modname)
+				end)
 				if not ok then
 					if type(__ro_on_require_end) == 'function' then
 						__ro_on_require_end(modname, false)
@@ -252748,7 +252756,9 @@ do
 		end
 
 		package.loaded[modname] = _sentinel
-		local ok, result = pcall(loader, modname)
+		local ok, result = pcall(function()
+			return loader(modname)
+		end)
 		if not ok then
 			if package.loaded[modname] == _sentinel then
 				package.loaded[modname] = nil

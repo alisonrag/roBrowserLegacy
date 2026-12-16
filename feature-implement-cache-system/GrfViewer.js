@@ -407789,7 +407789,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 						let anySucceeded = false;
 						try {
 							try {
-								lua.doStringSync("tbl = nil; _roItemInfoProcessed = {}");
+								lua.doStringSync(INIT_ITEM_LIST_LUA);
 							} catch (_e) {}
 							for (let i = 0; i < loadedEntries.length; ++i) {
 								const { path, buffer } = loadedEntries[i];
@@ -407831,7 +407831,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 						} finally {
 							stagingState.current = null;
 							try {
-								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTblRef = nil; _roSavedTblEntries = nil; _roSavedTblMt = nil; _roSavedCallbacks = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTblRef = nil; _roSavedTblEntries = nil; _roSavedTblMt = nil; _roSavedCallbacks = nil; _roNativeCallbacks = nil");
 							} catch (_e) {}
 						}
 						return combinedItems;
@@ -408714,7 +408714,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 		loadEnchantListFile
 	};
 }
-var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, MAIN_ITEM_ALLOW_NO_TBL_LUA, SNAPSHOT_TBL_LUA, RESTORE_TBL_LUA, defaultItems;
+var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, MAIN_ITEM_ALLOW_NO_TBL_LUA, INIT_ITEM_LIST_LUA, SNAPSHOT_TBL_LUA, RESTORE_TBL_LUA, defaultItems;
 var init_ItemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
@@ -408722,13 +408722,34 @@ var init_ItemDatabase = __esmMin((() => {
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
-	ITEM_INFO_PARSER_VERSION = 12;
+	ITEM_INFO_PARSER_VERSION = 13;
 	MAIN_ITEM_LUA = buildMainItemLua(false);
 	MAIN_ITEM_ALLOW_NO_TBL_LUA = buildMainItemLua(true);
+	INIT_ITEM_LIST_LUA = `
+	tbl = nil
+	_roItemInfoProcessed = {}
+	_roNativeCallbacks = {
+		AddItem = rawget(_G, "AddItem"),
+		AddItemUnidentifiedDesc = rawget(_G, "AddItemUnidentifiedDesc"),
+		AddItemIdentifiedDesc = rawget(_G, "AddItemIdentifiedDesc"),
+		AddItemEffectInfo = rawget(_G, "AddItemEffectInfo"),
+		AddItemIsCostume = rawget(_G, "AddItemIsCostume"),
+		AddItemPackageID = rawget(_G, "AddItemPackageID")
+	}
+`;
 	SNAPSHOT_TBL_LUA = `
 	_roSavedTblRef = nil
 	_roSavedTblEntries = nil
 	_roSavedTblMt = nil
+	if _roNativeCallbacks ~= nil then
+		local cbName, cbFn = next(_roNativeCallbacks, nil)
+		while cbName ~= nil do
+			if rawget(_G, cbName) == nil then
+				rawset(_G, cbName, cbFn)
+			end
+			cbName, cbFn = next(_roNativeCallbacks, cbName)
+		end
+	end
 	_roSavedCallbacks = {
 		AddItem = rawget(_G, "AddItem"),
 		AddItemUnidentifiedDesc = rawget(_G, "AddItemUnidentifiedDesc"),

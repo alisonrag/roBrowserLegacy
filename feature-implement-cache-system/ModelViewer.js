@@ -366006,6 +366006,592 @@ var init_Songs = __esmMin((() => {
 		EvillandEffects: EvillandEffects$1
 	};
 }));
+// src/DB/Loaders/ParsedTableCache.js
+/**
+* Normalize an ArrayBuffer or ArrayBufferView into a Uint8Array view.
+*
+* @param {ArrayBuffer|ArrayBufferView} input
+* @returns {Uint8Array}
+*/
+function toUint8Array(input) {
+	if (input instanceof Uint8Array) return input;
+	if (input instanceof ArrayBuffer) return new Uint8Array(input);
+	if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+	return /* @__PURE__ */ new Uint8Array(0);
+}
+/**
+* Fast non-cryptographic fallback hash (64-bit split FNV-1a + byteLength)
+* used only when Web Crypto `crypto.subtle` is unavailable (e.g. plain HTTP).
+*
+* @param {Uint8Array} bytes
+* @returns {string}
+*/
+function computeFallbackHash(bytes) {
+	let h1 = 0x811c9dc5;
+	let h2 = 16777619;
+	for (let i = 0, len = bytes.length; i < len; ++i) {
+		const b = bytes[i];
+		h1 ^= b;
+		h1 = Math.imul(h1, 16777619) >>> 0;
+		h2 ^= b ^ i & 255;
+		h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+	}
+	return "fnv1a:" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + "-" + bytes.length;
+}
+/**
+* Compute SHA-256 hex digest for a single Uint8Array, falling back to FNV-1a.
+*
+* @param {Uint8Array} bytes
+* @returns {Promise<string>}
+*/
+async function hashSingleBuffer(bytes) {
+	try {
+		if (typeof crypto !== "undefined" && crypto && crypto.subtle && typeof crypto.subtle.digest === "function") {
+			const digest = await crypto.subtle.digest("SHA-256", bytes);
+			const out = new Uint8Array(digest);
+			let hex = "";
+			for (let i = 0; i < out.length; ++i) hex += out[i].toString(16).padStart(2, "0");
+			return "sha256:" + hex;
+		}
+	} catch (_err) {}
+	return computeFallbackHash(bytes);
+}
+/**
+* Check whether an error indicates IndexedDB storage quota exhaustion.
+*
+* @param {Error|DOMException} err
+* @returns {boolean}
+*/
+function isQuotaError(err) {
+	if (!err) return false;
+	const name = err.name || "";
+	return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED" || err.code === 22 || err.code === 1014;
+}
+/**
+* Wrap an IDBRequest in a Promise.
+*
+* @param {IDBRequest} request
+* @returns {Promise<any>}
+*/
+function promisifyRequest(request) {
+	return new Promise((resolve, reject) => {
+		request.onsuccess = () => resolve(request.result);
+		request.onerror = () => reject(request.error || /* @__PURE__ */ new Error("IndexedDB request failed"));
+	});
+}
+/**
+* Wait for an IDBTransaction to complete or abort.
+* Captures request errors from bubbling `onerror` without rejecting early,
+* so IndexedDB can abort the transaction and expose `tx.error` (e.g. QuotaExceededError).
+*
+* @param {IDBTransaction} tx
+* @returns {Promise<void>}
+*/
+function awaitTransaction(tx) {
+	return new Promise((resolve, reject) => {
+		let capturedError = null;
+		tx.oncomplete = () => resolve();
+		tx.onerror = (event) => {
+			capturedError = event?.target?.error || tx.error || capturedError;
+		};
+		tx.onabort = () => {
+			reject(tx.error || capturedError || /* @__PURE__ */ new Error("IndexedDB transaction aborted"));
+		};
+	});
+}
+var TOUCH_THROTTLE_MS, _pendingWrites, ParsedTableCache;
+var init_ParsedTableCache = __esmMin((() => {
+	init_Configs();
+	init_Client();
+	init_LuaModuleLoader();
+	init_ResourceCache();
+	TOUCH_THROTTLE_MS = 6e4;
+	_pendingWrites = /* @__PURE__ */ new Map();
+	ParsedTableCache = class ParsedTableCache {
+		/**
+		* Whether parsed table caching is enabled.
+		* Also respects `ROConfig.parsedTableCache` (default: true).
+		* @var {boolean}
+		*/
+		static enabled = true;
+		/**
+		* Check if caching is active and IndexedDB is available.
+		*
+		* @returns {boolean}
+		*/
+		static isEnabled() {
+			if (!ParsedTableCache.enabled) return false;
+			if (Configs.get("parsedTableCache", true) === false) return false;
+			return ResourceCache.isAvailable();
+		}
+		/**
+		* Resolve the active namespace from runtime Configs.
+		*
+		* @returns {string}
+		*/
+		static getDefaultNamespace() {
+			return ResourceCache.buildNamespace(Configs.get("remoteClient", ""), Configs.get("cacheVersion", ""));
+		}
+		/**
+		* Normalize a source key (single filename or array of filenames).
+		*
+		* @param {string|string[]} sourceKey
+		* @returns {string}
+		*/
+		static normalizeSourceKey(sourceKey) {
+			if (Array.isArray(sourceKey)) return sourceKey.map((p) => ResourceCache.normalizePath(p).toLowerCase()).join("|");
+			return ResourceCache.normalizePath(sourceKey).toLowerCase();
+		}
+		/**
+		* Build the primary IndexedDB key for a parsed table entry.
+		* Overwriting the same key when file content changes prevents orphaned stale entries.
+		*
+		* @param {string} tableId
+		* @param {string} namespace
+		* @param {string|string[]} sourceKey
+		* @param {string} [charpage='default']
+		* @returns {string}
+		*/
+		static makeKey(tableId, namespace, sourceKey, charpage = "default") {
+			return `${tableId}::${namespace}::${ParsedTableCache.normalizeSourceKey(sourceKey)}::${charpage ? String(charpage).toLowerCase() : "default"}`;
+		}
+		/**
+		* Compute a deterministic content hash for one or more raw file buffers.
+		*
+		* @param {ArrayBuffer|ArrayBufferView|Array<ArrayBuffer|ArrayBufferView>} buffers
+		* @returns {Promise<string>}
+		*/
+		static async computeBytesHash(buffers) {
+			const list = Array.isArray(buffers) ? buffers : [buffers];
+			const parts = new Array(list.length);
+			for (let i = 0; i < list.length; ++i) parts[i] = await hashSingleBuffer(toUint8Array(list[i]));
+			return parts.join("+");
+		}
+		/**
+		* Retrieve a cached parsed table record.
+		*
+		* @param {string} tableId
+		* @param {string|string[]} sourceKey
+		* @param {string} [charpage='default']
+		* @param {string} [namespace]
+		* @returns {Promise<object|null>}
+		*/
+		static async get(tableId, sourceKey, charpage = "default", namespace = ParsedTableCache.getDefaultNamespace()) {
+			const db = await ResourceCache.open();
+			if (!db) return null;
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return null;
+			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, charpage);
+			try {
+				return await promisifyRequest(db.transaction(storeName, "readonly").objectStore(storeName).get(key)) || null;
+			} catch (err) {
+				console.warn("[ParsedTableCache] Read failed for", tableId, err?.message || err);
+				return null;
+			}
+		}
+		/**
+		* Store a parsed table payload with its source content hash and parser version.
+		*
+		* @param {object} options
+		* @param {string} options.tableId
+		* @param {string|string[]} options.sourceKey
+		* @param {string} [options.charpage='default']
+		* @param {string} options.hash
+		* @param {any} options.payload
+		* @param {number} [options.parserVersion=1]
+		* @param {string} [options.namespace]
+		* @param {Array<{path: string, hash: string}>} [options.dependencies=[]]
+		* @returns {Promise<boolean>}
+		*/
+		static set({ tableId, sourceKey, charpage = "default", hash, payload, parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), dependencies = [] }) {
+			if (!tableId || !hash || payload === void 0) return Promise.resolve(false);
+			const normalizedSource = ParsedTableCache.normalizeSourceKey(sourceKey);
+			const cp = charpage ? String(charpage).toLowerCase() : "default";
+			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, cp);
+			const existingPending = _pendingWrites.get(key);
+			if (existingPending && existingPending.hash === hash) return existingPending.promise;
+			const writePromise = (async () => {
+				if (existingPending) await existingPending.promise.catch(() => {});
+				const db = await ResourceCache.open();
+				if (!db) return false;
+				const storeName = ResourceCache.parsedTablesStoreName;
+				if (!db.objectStoreNames.contains(storeName)) return false;
+				const now = Date.now();
+				const record = {
+					key,
+					tableId,
+					namespace,
+					sourceKey: normalizedSource,
+					charpage: cp,
+					parserVersion,
+					hash,
+					dependencies: Array.isArray(dependencies) ? dependencies : [],
+					cachedAt: now,
+					lastAccessed: now,
+					payload
+				};
+				try {
+					await ParsedTableCache._putRecord(db, storeName, record);
+					return true;
+				} catch (err) {
+					if (isQuotaError(err)) {
+						if (await ParsedTableCache._evictOldest(db, storeName, 5) > 0) try {
+							await ParsedTableCache._putRecord(db, storeName, record);
+							return true;
+						} catch (retryErr) {
+							console.warn("[ParsedTableCache] Quota exceeded even after eviction for", tableId, retryErr?.message || retryErr);
+							return false;
+						}
+						console.warn("[ParsedTableCache] Quota exceeded for", tableId);
+						return false;
+					}
+					console.warn("[ParsedTableCache] Write failed for", tableId, err?.message || err);
+					return false;
+				}
+			})();
+			const pendingEntry = {
+				promise: writePromise,
+				hash
+			};
+			_pendingWrites.set(key, pendingEntry);
+			writePromise.finally(() => {
+				if (_pendingWrites.get(key) === pendingEntry) _pendingWrites.delete(key);
+			});
+			return writePromise;
+		}
+		/**
+		* Declarative cache-or-parse helper designed for any DB table loader.
+		*
+		* @param {object} options
+		* @param {string} options.tableId - Logical table identifier (e.g. 'itemInfo')
+		* @param {string|string[]} options.sourceKey - Source file path(s)
+		* @param {ArrayBuffer|ArrayBufferView|Array<ArrayBuffer|ArrayBufferView>} options.buffers - Raw file bytes
+		* @param {string} [options.charpage='default'] - Encoding used while parsing
+		* @param {number} [options.parserVersion=1] - Bump when parser output schema changes
+		* @param {string} [options.namespace] - Cache namespace (defaults to remoteClient + cacheVersion)
+		* @param {function(): Promise<any>|any} options.parse - Parser callback invoked on cache miss
+		* @param {function(any): boolean} [options.shouldCache] - Optional predicate; returning false skips caching and removes any stale entry
+		* @param {function(): Promise<Array<{path: string, hash: string}>>|Array<{path: string, hash: string}>} [options.getDependencies] - Optional resolver returning tracked dependency hashes after parse
+		* @param {function(Array<{path: string, hash: string}>): Promise<boolean>|boolean} [options.validateDependencies] - Optional validator checked before serving a cached entry that has dependencies
+		* @returns {Promise<{data: any, fromCache: boolean, hash: string|null}>}
+		*/
+		static async getOrParse({ tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse, shouldCache, getDependencies, validateDependencies }) {
+			if (!ParsedTableCache.isEnabled()) return {
+				data: await parse(),
+				fromCache: false,
+				hash: null
+			};
+			let hash = null;
+			try {
+				hash = await ParsedTableCache.computeBytesHash(buffers);
+				const cached = await ParsedTableCache.get(tableId, sourceKey, charpage, namespace);
+				if (cached && cached.hash === hash && cached.parserVersion === parserVersion && cached.payload !== void 0) {
+					let depsValid = true;
+					if (Array.isArray(cached.dependencies) && cached.dependencies.length > 0) {
+						if (typeof validateDependencies !== "function") depsValid = false;
+						else depsValid = Boolean(await validateDependencies(cached.dependencies));
+					}
+					if (depsValid) {
+						ParsedTableCache._touch(cached);
+						return {
+							data: cached.payload,
+							fromCache: true,
+							hash
+						};
+					}
+				}
+			} catch (err) {
+				console.warn("[ParsedTableCache] Lookup failed, falling back to parser:", err?.message || err);
+			}
+			const data = await parse();
+			if (!(typeof shouldCache === "function" ? !!shouldCache(data) : true)) ParsedTableCache.delete(tableId, sourceKey, charpage, namespace);
+			else if (hash && data !== null && data !== void 0) {
+				let dependencies = [];
+				if (typeof getDependencies === "function") try {
+					const resolvedDeps = await getDependencies();
+					if (Array.isArray(resolvedDeps)) dependencies = resolvedDeps;
+				} catch (_err) {
+					dependencies = [];
+				}
+				ParsedTableCache.set({
+					tableId,
+					sourceKey,
+					charpage,
+					hash,
+					payload: data,
+					parserVersion,
+					namespace,
+					dependencies
+				});
+			}
+			return {
+				data,
+				fromCache: false,
+				hash
+			};
+		}
+		/**
+		* Load raw bytes for a tracked Lua dependency path (VFS or remote URL).
+		*
+		* @param {string} depPath
+		* @returns {Promise<Uint8Array|null>}
+		*/
+		static async loadLuaDependencyBytes(depPath) {
+			if (!depPath) return null;
+			if (LuaModuleLoader.isRemoteUrl(depPath)) try {
+				return await LuaModuleLoader.loadCandidateData(depPath);
+			} catch (_err) {
+				return null;
+			}
+			return new Promise((resolve) => {
+				Client.loadFile(depPath, (file) => {
+					if (!file) {
+						resolve(null);
+						return;
+					}
+					const bytes = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+					resolve(bytes && bytes.byteLength > 0 ? bytes : null);
+				}, () => resolve(null));
+			});
+		}
+		/**
+		* Convenience wrapper around `getOrParse` for Lua `.lub`/`.lua` table loaders.
+		* Automatically tracks resolved Lua module/file dependencies via `LuaModuleLoader`
+		* during `parse()` and revalidates their hashes on subsequent cache lookups.
+		*
+		* @param {object} options
+		* @param {object} options.lua - Wasmoon Lua instance
+		* @param {string} options.tableId
+		* @param {string|string[]} options.sourceKey
+		* @param {ArrayBuffer|ArrayBufferView|Array<ArrayBuffer|ArrayBufferView>} options.buffers
+		* @param {string} [options.charpage='default']
+		* @param {number} [options.parserVersion=1]
+		* @param {string} [options.namespace]
+		* @param {function(): Promise<any>|any} options.parse
+		* @param {function(any): boolean} [options.shouldCache]
+		* @returns {Promise<{data: any, fromCache: boolean, hash: string|null}>}
+		*/
+		static async getOrParseLua({ lua, tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse, shouldCache }) {
+			let trackedDependencies = [];
+			return ParsedTableCache.getOrParse({
+				tableId,
+				sourceKey,
+				buffers,
+				charpage,
+				parserVersion,
+				namespace,
+				shouldCache,
+				getDependencies: () => trackedDependencies,
+				validateDependencies: async (deps) => {
+					for (let i = 0; i < deps.length; ++i) {
+						const dep = deps[i];
+						if (!dep || !dep.path || !dep.hash) return false;
+						const depBytes = await ParsedTableCache.loadLuaDependencyBytes(dep.path);
+						if (!depBytes) return false;
+						if (await ParsedTableCache.computeBytesHash(depBytes) !== dep.hash) return false;
+					}
+					return true;
+				},
+				parse: async () => {
+					LuaModuleLoader.startDependencyTracking(lua);
+					let resolvedDeps = [];
+					try {
+						return await parse();
+					} finally {
+						resolvedDeps = LuaModuleLoader.stopDependencyTracking(lua);
+						if (resolvedDeps.length > 0) {
+							const hashedDeps = [];
+							for (let i = 0; i < resolvedDeps.length; ++i) {
+								const dep = resolvedDeps[i];
+								const depHash = await ParsedTableCache.computeBytesHash(dep.bytes);
+								hashedDeps.push({
+									path: dep.path,
+									hash: depHash
+								});
+							}
+							trackedDependencies = hashedDeps;
+						} else trackedDependencies = [];
+					}
+				}
+			});
+		}
+		/**
+		* Wait for all in-flight background writes to complete (useful for tests/diagnostics).
+		*
+		* @returns {Promise<void>}
+		*/
+		static async flush() {
+			if (_pendingWrites.size === 0) return;
+			await Promise.allSettled(Array.from(_pendingWrites.values(), (entry) => entry.promise));
+		}
+		/**
+		* Delete a single cached parsed table entry.
+		*
+		* @param {string} tableId
+		* @param {string|string[]} sourceKey
+		* @param {string} [charpage='default']
+		* @param {string} [namespace]
+		* @returns {Promise<boolean>}
+		*/
+		static async delete(tableId, sourceKey, charpage = "default", namespace = ParsedTableCache.getDefaultNamespace()) {
+			const db = await ResourceCache.open();
+			if (!db) return false;
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return false;
+			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, charpage);
+			try {
+				const tx = db.transaction(storeName, "readwrite");
+				tx.objectStore(storeName).delete(key);
+				await awaitTransaction(tx);
+				return true;
+			} catch (err) {
+				console.warn("[ParsedTableCache] Delete failed for", tableId, err?.message || err);
+				return false;
+			}
+		}
+		/**
+		* Clear cached parsed tables for a specific tableId, or all parsed tables if omitted.
+		* Never touches the raw `resources` store.
+		*
+		* @param {string|null} [tableId=null]
+		* @returns {Promise<boolean>}
+		*/
+		static async clear(tableId = null) {
+			const db = await ResourceCache.open();
+			if (!db) return false;
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return false;
+			try {
+				const tx = db.transaction(storeName, "readwrite");
+				const store = tx.objectStore(storeName);
+				if (!tableId) {
+					store.clear();
+					await awaitTransaction(tx);
+					return true;
+				}
+				const index = store.index("byTableId");
+				const range = typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(tableId) : tableId;
+				await new Promise((resolve, reject) => {
+					const cursorReq = index.openCursor(range);
+					cursorReq.onsuccess = (event) => {
+						const cursor = event.target.result;
+						if (cursor) {
+							cursor.delete();
+							cursor.continue();
+						} else resolve();
+					};
+					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
+				});
+				await awaitTransaction(tx);
+				return true;
+			} catch (err) {
+				console.warn("[ParsedTableCache] Clear failed:", err?.message || err);
+				return false;
+			}
+		}
+		/**
+		* Retrieve parsed table cache statistics.
+		*
+		* @param {string|null} [tableId=null]
+		* @returns {Promise<{available: boolean, count: number, tableId: string|null}>}
+		*/
+		static async getStats(tableId = null) {
+			const db = await ResourceCache.open();
+			if (!db) return {
+				available: false,
+				count: 0,
+				tableId
+			};
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return {
+				available: false,
+				count: 0,
+				tableId
+			};
+			try {
+				const store = db.transaction(storeName, "readonly").objectStore(storeName);
+				const source = tableId ? store.index("byTableId") : store;
+				const range = tableId && typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(tableId) : tableId || void 0;
+				let count = 0;
+				await new Promise((resolve, reject) => {
+					const cursorReq = range !== void 0 ? source.openCursor(range) : source.openCursor();
+					cursorReq.onsuccess = (event) => {
+						const cursor = event.target.result;
+						if (cursor) {
+							count++;
+							cursor.continue();
+						} else resolve();
+					};
+					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
+				});
+				return {
+					available: true,
+					count,
+					tableId
+				};
+			} catch (err) {
+				console.warn("[ParsedTableCache] getStats failed:", err?.message || err);
+				return {
+					available: false,
+					count: 0,
+					tableId
+				};
+			}
+		}
+		/**
+		* Lazily update lastAccessed timestamp for LRU eviction.
+		*
+		* @param {object} entry
+		* @param {number} [now=Date.now()]
+		* @returns {Promise<void>}
+		*/
+		static async _touch(entry, now = Date.now()) {
+			if (!entry || !entry.key) return;
+			if (typeof entry.lastAccessed === "number" && now - entry.lastAccessed < TOUCH_THROTTLE_MS) return;
+			if (_pendingWrites.has(entry.key)) return;
+			const db = await ResourceCache.open();
+			if (!db) return;
+			const storeName = ResourceCache.parsedTablesStoreName;
+			if (!db.objectStoreNames.contains(storeName)) return;
+			try {
+				const tx = db.transaction(storeName, "readwrite");
+				const store = tx.objectStore(storeName);
+				const current = await promisifyRequest(store.get(entry.key));
+				if (current && current.hash === entry.hash) store.put({
+					...current,
+					lastAccessed: now
+				});
+				await awaitTransaction(tx);
+			} catch (_err) {}
+		}
+		static async _putRecord(db, storeName, record) {
+			const tx = db.transaction(storeName, "readwrite");
+			tx.objectStore(storeName).put(record);
+			await awaitTransaction(tx);
+		}
+		static async _evictOldest(db, storeName, maxEntries) {
+			let evicted = 0;
+			try {
+				const tx = db.transaction(storeName, "readwrite");
+				const index = tx.objectStore(storeName).index("byLastAccessed");
+				await new Promise((resolve, reject) => {
+					const cursorReq = index.openCursor();
+					cursorReq.onsuccess = (event) => {
+						const cursor = event.target.result;
+						if (cursor && evicted < maxEntries) {
+							cursor.delete();
+							evicted++;
+							cursor.continue();
+						} else resolve();
+					};
+					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Eviction cursor failed"));
+				});
+				await awaitTransaction(tx);
+			} catch (_err) {}
+			return evicted;
+		}
+	};
+}));
 // src/DB/System/SystemDatabase.js
 function resetSystemData() {
 	for (const table of [
@@ -366060,28 +366646,54 @@ function createSystemDatabase(DB, getUserCharpage) {
 	function loadAttendanceFile(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				const buffer = new Uint8Array(file);
-				const ctx = lua.ctx;
-				ctx.InsertCheckAttendanceConfig = (EvendOnOff, StartDate, EndDate) => {
-					CheckAttendanceTable.Config.StartDate = StartDate;
-					CheckAttendanceTable.Config.EndDate = EndDate;
-					return 1;
-				};
-				ctx.InsertCheckAttendanceReward = (day, item_id, quantity) => {
-					CheckAttendanceTable.Rewards[day - 1] = {
-						day,
-						item_id,
-						quantity
-					};
-					return 1;
-				};
-				lua.mountFile("CheckAttendance.lub", buffer);
-				await lua.doFile("CheckAttendance.lub");
-				lua.doStringSync("main()");
+				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "checkAttendance",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: "default",
+					parserVersion: SYSTEM_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const result = {
+							Config: {},
+							Rewards: []
+						};
+						const ctx = lua.ctx;
+						ctx.InsertCheckAttendanceConfig = (EvendOnOff, StartDate, EndDate) => {
+							result.Config.StartDate = StartDate;
+							result.Config.EndDate = EndDate;
+							return 1;
+						};
+						ctx.InsertCheckAttendanceReward = (day, item_id, quantity) => {
+							result.Rewards[day - 1] = {
+								day,
+								item_id,
+								quantity
+							};
+							return 1;
+						};
+						try {
+							lua.mountFile("CheckAttendance.lub", buffer);
+							await lua.doFile("CheckAttendance.lub");
+							lua.doStringSync("main()");
+						} finally {
+							lua.unmountFile("CheckAttendance.lub");
+						}
+						return result;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) {
+					Object.assign(CheckAttendanceTable.Config, parsed.Config);
+					CheckAttendanceTable.Rewards.length = 0;
+					for (let i = 0; i < parsed.Rewards.length; ++i) CheckAttendanceTable.Rewards[i] = parsed.Rewards[i];
+				}
 			} catch (error) {
 				console.error("[loadAttendanceFile] Error: ", error);
 			} finally {
-				lua.unmountFile("CheckAttendance.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -366089,33 +366701,52 @@ function createSystemDatabase(DB, getUserCharpage) {
 	function loadTitleTable(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddTitle = function(titleID, titleName) {
-					TitleTable[titleID] = userStringDecoder.decode(titleName, resolveUserCharpage());
-					return 1;
-				};
-				lua.mountFile(filename, buffer);
-				await lua.doFile(filename);
-				lua.doStringSync(`  
-						function main_title()  
-							if title_tbl then  
-								for titleID, titleName in pairs(title_tbl) do  
-									result, msg = AddTitle(titleID, titleName)  
-									if not result then  
-										return false, msg  
-									end  
-								end  
-							end  
-						return true, "success"  
-						end
-						main_title()  
-					`);
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const userCharpage = resolveUserCharpage();
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "titleTable",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: SYSTEM_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const titles = {};
+						const ctx = lua.ctx;
+						ctx.AddTitle = function(titleID, titleName) {
+							titles[titleID] = userStringDecoder.decode(titleName, userCharpage);
+							return 1;
+						};
+						try {
+							lua.mountFile(filename, buffer);
+							await lua.doFile(filename);
+							lua.doStringSync(`
+									function main_title()
+										if title_tbl then
+											for titleID, titleName in pairs(title_tbl) do
+												result, msg = AddTitle(titleID, titleName)
+												if not result then
+													return false, msg
+												end
+											end
+										end
+										return true, "success"
+									end
+									main_title()
+								`);
+						} finally {
+							lua.unmountFile(filename);
+						}
+						return titles;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(TitleTable, parsed);
 			} catch (error) {
 				console.error("[loadTitleTable] Error: ", error);
 			} finally {
-				lua.unmountFile(filename);
 				onEnd();
 			}
 		}, onEnd);
@@ -366124,103 +366755,113 @@ function createSystemDatabase(DB, getUserCharpage) {
 		new Promise((resolve, reject) => {
 			Client.loadFile(filename, resolve, reject);
 		}).then(async (file) => {
-			console.log("Loading file \"" + filename + "\"...");
 			try {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddQuestInfo = (QuestID, Title, Summary, IconName, NpcSpr, NpcNavi, NpcPosX, NpcPosY, RewardEXP, RewardJEXP) => {
-					const userCharpage = resolveUserCharpage();
-					QuestInfo[QuestID] = {
-						Title: userStringDecoder.decode(Title, userCharpage),
-						Summary: userStringDecoder.decode(Summary, userCharpage),
-						IconName: userStringDecoder.decode(IconName),
-						Description: [],
-						NpcSpr: NpcSpr instanceof Uint8Array ? userStringDecoder.decode(NpcSpr) : null,
-						NpcNavi: NpcNavi instanceof Uint8Array ? userStringDecoder.decode(NpcNavi) : null,
-						NpcPosX,
-						NpcPosY,
-						RewardItemList: [],
-						RewardEXP,
-						RewardJEXP
-					};
-					return 1;
-				};
-				ctx.AddQuestDescription = (QuestID, QuestDescription) => {
-					QuestInfo[QuestID].Description.push(userStringDecoder.decode(QuestDescription, resolveUserCharpage()));
-					return 1;
-				};
-				ctx.AddQuestRewardItem = (QuestID, ItemID, ItemNum) => {
-					QuestInfo[QuestID].RewardItemList.push({
-						ItemID,
-						ItemNum
-					});
-					return 1;
-				};
-				lua.mountFile(filename, buffer);
-				await lua.doFile(filename);
-				lua.doStringSync(`
-					function main_quest()
-					-- Check if QuestInfoList is a table and not nil
-					if type(QuestInfoList) ~= "table" or QuestInfoList == nil then
-						return false, "Error: Quest table is nil or not a table"
-					end
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const userCharpage = resolveUserCharpage();
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "questInfo",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: SYSTEM_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const quests = {};
+						const ctx = lua.ctx;
+						ctx.AddQuestInfo = (QuestID, Title, Summary, IconName, NpcSpr, NpcNavi, NpcPosX, NpcPosY, RewardEXP, RewardJEXP) => {
+							quests[QuestID] = {
+								Title: userStringDecoder.decode(Title, userCharpage),
+								Summary: userStringDecoder.decode(Summary, userCharpage),
+								IconName: userStringDecoder.decode(IconName),
+								Description: [],
+								NpcSpr: NpcSpr instanceof Uint8Array ? userStringDecoder.decode(NpcSpr) : null,
+								NpcNavi: NpcNavi instanceof Uint8Array ? userStringDecoder.decode(NpcNavi) : null,
+								NpcPosX,
+								NpcPosY,
+								RewardItemList: [],
+								RewardEXP,
+								RewardJEXP
+							};
+							return 1;
+						};
+						ctx.AddQuestDescription = (QuestID, QuestDescription) => {
+							quests[QuestID].Description.push(userStringDecoder.decode(QuestDescription, userCharpage));
+							return 1;
+						};
+						ctx.AddQuestRewardItem = (QuestID, ItemID, ItemNum) => {
+							quests[QuestID].RewardItemList.push({
+								ItemID,
+								ItemNum
+							});
+							return 1;
+						};
+						try {
+							lua.mountFile(filename, buffer);
+							await lua.doFile(filename);
+							lua.doStringSync(`
+									function main_quest()
+										if type(QuestInfoList) ~= "table" or QuestInfoList == nil then
+											return false, "Error: Quest table is nil or not a table"
+										end
 
-					for QuestID, DESC in pairs(QuestInfoList) do
-						-- Ensure DESC is a table, use empty table if nil
-						DESC = type(DESC) == "table" and DESC or {}
+										for QuestID, DESC in pairs(QuestInfoList) do
+											DESC = type(DESC) == "table" and DESC or {}
+											local questData = {
+												Title = DESC.Title or "Unknown Quest",
+												Summary = DESC.Summary or "Unknown Quest",
+												IconName = DESC.IconName or "",
+												NpcSpr = DESC.NpcSpr or "",
+												NpcNavi = DESC.NpcNavi or "",
+												NpcPosX = DESC.NpcPosX or 0,
+												NpcPosY = DESC.NpcPosY or 0,
+												RewardItemList = DESC.RewardItemList or {},
+												RewardEXP = tonumber(DESC.RewardEXP) or 0,
+												RewardJEXP = tonumber(DESC.RewardJEXP) or 0,
+												Description = type(DESC.Description) == "table" and DESC.Description or {}
+											}
 
-						-- Provide default values for DESC fields if they are nil
-						local questData = {
-							Title = DESC.Title or "Unknown Quest",
-							Summary = DESC.Summary or "Unknown Quest",
-							IconName = DESC.IconName or "",
-							NpcSpr = DESC.NpcSpr or "",
-							NpcNavi = DESC.NpcNavi or "",
-							NpcPosX = DESC.NpcPosX or 0,
-							NpcPosY = DESC.NpcPosY or 0,
-							RewardItemList = DESC.RewardItemList or {},
-							RewardEXP = tonumber(DESC.RewardEXP) or 0,
-							RewardJEXP = tonumber(DESC.RewardJEXP) or 0,
-
-							Description = type(DESC.Description) == "table" and DESC.Description or {}
-						}
-
-						result, msg = AddQuestInfo(QuestID, questData.Title, questData.Summary, questData.IconName, 
-												questData.NpcSpr, questData.NpcNavi, questData.NpcPosX, 
-												questData.NpcPosY, questData.RewardEXP, 
+											result, msg = AddQuestInfo(QuestID, questData.Title, questData.Summary, questData.IconName,
+												questData.NpcSpr, questData.NpcNavi, questData.NpcPosX,
+												questData.NpcPosY, questData.RewardEXP,
 												questData.RewardJEXP)
-						if not result then
-							return false, msg
-						end
+											if not result then
+												return false, msg
+											end
 
-						-- Iterate over RewardItemList table, use empty table if nil
-						for k, v in pairs(questData.RewardItemList) do
-							result, msg = AddQuestRewardItem(QuestID, v.ItemID, v.ItemNum)
-							if not result then
-								return false, msg
-							end
-						end
+											for k, v in pairs(questData.RewardItemList) do
+												result, msg = AddQuestRewardItem(QuestID, v.ItemID, v.ItemNum)
+												if not result then
+													return false, msg
+												end
+											end
 
-						-- Iterate over Description table, use empty table if nil
-						for k, v in pairs(questData.Description) do
-							result, msg = AddQuestDescription(QuestID, v or "No description available")
-							if not result then
-								return false, msg
-							end
-						end
-					end
-					return true, "good"
-				end
-
-				main_quest()
-					`);
+											for k, v in pairs(questData.Description) do
+												result, msg = AddQuestDescription(QuestID, v or "No description available")
+												if not result then
+													return false, msg
+												end
+											end
+										end
+										return true, "good"
+									end
+									main_quest()
+								`);
+						} finally {
+							lua.unmountFile(filename);
+						}
+						return quests;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(QuestInfo, parsed);
 			} catch (error) {
 				console.error("[loadQuestInfo] Error: ", error);
 			} finally {
-				lua.unmountFile(filename);
 				onEnd(true);
 			}
-		}).catch((error) => {
+		}).catch((_error) => {
 			if (typeof onEnd === "function") onEnd(false);
 		});
 	}
@@ -366235,29 +366876,45 @@ function createSystemDatabase(DB, getUserCharpage) {
 	function loadCashShopBanner(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.add_cashshop_banner = function(bitmap_name, url) {
-					const decoded_bmp = userStringDecoder.decode(bitmap_name);
-					const decoded_url = userStringDecoder.decode(url);
-					CashShopBannerTable.push({
-						bmp: decoded_bmp,
-						url: decoded_url
-					});
-					return 1;
-				};
-				lua.mountFile(filename, buffer);
-				await lua.doFile(filename);
-				lua.doStringSync(`
-						if set_cashshop_banner then
-							set_cashshop_banner()
-						end
-					`);
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: banners, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "cashShopBanner",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: "default",
+					parserVersion: SYSTEM_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const list = [];
+						const ctx = lua.ctx;
+						ctx.add_cashshop_banner = function(bitmap_name, url) {
+							list.push({
+								bmp: userStringDecoder.decode(bitmap_name),
+								url: userStringDecoder.decode(url)
+							});
+							return 1;
+						};
+						try {
+							lua.mountFile(filename, buffer);
+							await lua.doFile(filename);
+							lua.doStringSync(`
+									if set_cashshop_banner then
+										set_cashshop_banner()
+									end
+								`);
+						} finally {
+							lua.unmountFile(filename);
+						}
+						return list;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (Array.isArray(banners)) for (let i = 0; i < banners.length; ++i) CashShopBannerTable.push(banners[i]);
 			} catch (error) {
 				console.error("[loadCashShopBanner] Error: ", error);
 			} finally {
-				lua.unmountFile(filename);
 				onEnd(true);
 			}
 		}, function() {
@@ -366335,11 +366992,13 @@ function createSystemDatabase(DB, getUserCharpage) {
 		loadCashShopBanner
 	};
 }
-var MsgStringTable, JokeTable, ScreamTable, CheckAttendanceTable, QuestInfo, TitleTable, ReputeGroup, ReputeInfo, AchievementTable, MsgEmotionCSV, CashShopBannerTable, effectJokeResolver, effectScreamResolver;
+var SYSTEM_LUA_PARSER_VERSION, MsgStringTable, JokeTable, ScreamTable, CheckAttendanceTable, QuestInfo, TitleTable, ReputeGroup, ReputeInfo, AchievementTable, MsgEmotionCSV, CashShopBannerTable, effectJokeResolver, effectScreamResolver;
 var init_SystemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_Client();
+	SYSTEM_LUA_PARSER_VERSION = 1;
 	MsgStringTable = [];
 	JokeTable = [];
 	ScreamTable = [];
@@ -406345,505 +407004,6 @@ var init_ItemMoveInfoLoader = __esmMin((() => {
 	init_CodepageManager();
 	init_ItemTable();
 }));
-// src/DB/Loaders/ParsedTableCache.js
-/**
-* Normalize an ArrayBuffer or ArrayBufferView into a Uint8Array view.
-*
-* @param {ArrayBuffer|ArrayBufferView} input
-* @returns {Uint8Array}
-*/
-function toUint8Array(input) {
-	if (input instanceof Uint8Array) return input;
-	if (input instanceof ArrayBuffer) return new Uint8Array(input);
-	if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-	return /* @__PURE__ */ new Uint8Array(0);
-}
-/**
-* Fast non-cryptographic fallback hash (64-bit split FNV-1a + byteLength)
-* used only when Web Crypto `crypto.subtle` is unavailable (e.g. plain HTTP).
-*
-* @param {Uint8Array} bytes
-* @returns {string}
-*/
-function computeFallbackHash(bytes) {
-	let h1 = 0x811c9dc5;
-	let h2 = 16777619;
-	for (let i = 0, len = bytes.length; i < len; ++i) {
-		const b = bytes[i];
-		h1 ^= b;
-		h1 = Math.imul(h1, 16777619) >>> 0;
-		h2 ^= b ^ i & 255;
-		h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
-	}
-	return "fnv1a:" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0") + "-" + bytes.length;
-}
-/**
-* Compute SHA-256 hex digest for a single Uint8Array, falling back to FNV-1a.
-*
-* @param {Uint8Array} bytes
-* @returns {Promise<string>}
-*/
-async function hashSingleBuffer(bytes) {
-	try {
-		if (typeof crypto !== "undefined" && crypto && crypto.subtle && typeof crypto.subtle.digest === "function") {
-			const digest = await crypto.subtle.digest("SHA-256", bytes);
-			const out = new Uint8Array(digest);
-			let hex = "";
-			for (let i = 0; i < out.length; ++i) hex += out[i].toString(16).padStart(2, "0");
-			return "sha256:" + hex;
-		}
-	} catch (_err) {}
-	return computeFallbackHash(bytes);
-}
-/**
-* Check whether an error indicates IndexedDB storage quota exhaustion.
-*
-* @param {Error|DOMException} err
-* @returns {boolean}
-*/
-function isQuotaError(err) {
-	if (!err) return false;
-	const name = err.name || "";
-	return name === "QuotaExceededError" || name === "NS_ERROR_DOM_QUOTA_REACHED" || err.code === 22 || err.code === 1014;
-}
-/**
-* Wrap an IDBRequest in a Promise.
-*
-* @param {IDBRequest} request
-* @returns {Promise<any>}
-*/
-function promisifyRequest(request) {
-	return new Promise((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error || /* @__PURE__ */ new Error("IndexedDB request failed"));
-	});
-}
-/**
-* Wait for an IDBTransaction to complete or abort.
-* Captures request errors from bubbling `onerror` without rejecting early,
-* so IndexedDB can abort the transaction and expose `tx.error` (e.g. QuotaExceededError).
-*
-* @param {IDBTransaction} tx
-* @returns {Promise<void>}
-*/
-function awaitTransaction(tx) {
-	return new Promise((resolve, reject) => {
-		let capturedError = null;
-		tx.oncomplete = () => resolve();
-		tx.onerror = (event) => {
-			capturedError = event?.target?.error || tx.error || capturedError;
-		};
-		tx.onabort = () => {
-			reject(tx.error || capturedError || /* @__PURE__ */ new Error("IndexedDB transaction aborted"));
-		};
-	});
-}
-var TOUCH_THROTTLE_MS, _pendingWrites, ParsedTableCache;
-var init_ParsedTableCache = __esmMin((() => {
-	init_Configs();
-	init_ResourceCache();
-	TOUCH_THROTTLE_MS = 6e4;
-	_pendingWrites = /* @__PURE__ */ new Map();
-	ParsedTableCache = class ParsedTableCache {
-		/**
-		* Whether parsed table caching is enabled.
-		* Also respects `ROConfig.parsedTableCache` (default: true).
-		* @var {boolean}
-		*/
-		static enabled = true;
-		/**
-		* Check if caching is active and IndexedDB is available.
-		*
-		* @returns {boolean}
-		*/
-		static isEnabled() {
-			if (!ParsedTableCache.enabled) return false;
-			if (Configs.get("parsedTableCache", true) === false) return false;
-			return ResourceCache.isAvailable();
-		}
-		/**
-		* Resolve the active namespace from runtime Configs.
-		*
-		* @returns {string}
-		*/
-		static getDefaultNamespace() {
-			return ResourceCache.buildNamespace(Configs.get("remoteClient", ""), Configs.get("cacheVersion", ""));
-		}
-		/**
-		* Normalize a source key (single filename or array of filenames).
-		*
-		* @param {string|string[]} sourceKey
-		* @returns {string}
-		*/
-		static normalizeSourceKey(sourceKey) {
-			if (Array.isArray(sourceKey)) return sourceKey.map((p) => ResourceCache.normalizePath(p).toLowerCase()).join("|");
-			return ResourceCache.normalizePath(sourceKey).toLowerCase();
-		}
-		/**
-		* Build the primary IndexedDB key for a parsed table entry.
-		* Overwriting the same key when file content changes prevents orphaned stale entries.
-		*
-		* @param {string} tableId
-		* @param {string} namespace
-		* @param {string|string[]} sourceKey
-		* @param {string} [charpage='default']
-		* @returns {string}
-		*/
-		static makeKey(tableId, namespace, sourceKey, charpage = "default") {
-			return `${tableId}::${namespace}::${ParsedTableCache.normalizeSourceKey(sourceKey)}::${charpage ? String(charpage).toLowerCase() : "default"}`;
-		}
-		/**
-		* Compute a deterministic content hash for one or more raw file buffers.
-		*
-		* @param {ArrayBuffer|ArrayBufferView|Array<ArrayBuffer|ArrayBufferView>} buffers
-		* @returns {Promise<string>}
-		*/
-		static async computeBytesHash(buffers) {
-			const list = Array.isArray(buffers) ? buffers : [buffers];
-			const parts = new Array(list.length);
-			for (let i = 0; i < list.length; ++i) parts[i] = await hashSingleBuffer(toUint8Array(list[i]));
-			return parts.join("+");
-		}
-		/**
-		* Retrieve a cached parsed table record.
-		*
-		* @param {string} tableId
-		* @param {string|string[]} sourceKey
-		* @param {string} [charpage='default']
-		* @param {string} [namespace]
-		* @returns {Promise<object|null>}
-		*/
-		static async get(tableId, sourceKey, charpage = "default", namespace = ParsedTableCache.getDefaultNamespace()) {
-			const db = await ResourceCache.open();
-			if (!db) return null;
-			const storeName = ResourceCache.parsedTablesStoreName;
-			if (!db.objectStoreNames.contains(storeName)) return null;
-			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, charpage);
-			try {
-				return await promisifyRequest(db.transaction(storeName, "readonly").objectStore(storeName).get(key)) || null;
-			} catch (err) {
-				console.warn("[ParsedTableCache] Read failed for", tableId, err?.message || err);
-				return null;
-			}
-		}
-		/**
-		* Store a parsed table payload with its source content hash and parser version.
-		*
-		* @param {object} options
-		* @param {string} options.tableId
-		* @param {string|string[]} options.sourceKey
-		* @param {string} [options.charpage='default']
-		* @param {string} options.hash
-		* @param {any} options.payload
-		* @param {number} [options.parserVersion=1]
-		* @param {string} [options.namespace]
-		* @param {Array<{path: string, hash: string}>} [options.dependencies=[]]
-		* @returns {Promise<boolean>}
-		*/
-		static set({ tableId, sourceKey, charpage = "default", hash, payload, parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), dependencies = [] }) {
-			if (!tableId || !hash || payload === void 0) return Promise.resolve(false);
-			const normalizedSource = ParsedTableCache.normalizeSourceKey(sourceKey);
-			const cp = charpage ? String(charpage).toLowerCase() : "default";
-			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, cp);
-			const existingPending = _pendingWrites.get(key);
-			if (existingPending && existingPending.hash === hash) return existingPending.promise;
-			const writePromise = (async () => {
-				if (existingPending) await existingPending.promise.catch(() => {});
-				const db = await ResourceCache.open();
-				if (!db) return false;
-				const storeName = ResourceCache.parsedTablesStoreName;
-				if (!db.objectStoreNames.contains(storeName)) return false;
-				const now = Date.now();
-				const record = {
-					key,
-					tableId,
-					namespace,
-					sourceKey: normalizedSource,
-					charpage: cp,
-					parserVersion,
-					hash,
-					dependencies: Array.isArray(dependencies) ? dependencies : [],
-					cachedAt: now,
-					lastAccessed: now,
-					payload
-				};
-				try {
-					await ParsedTableCache._putRecord(db, storeName, record);
-					return true;
-				} catch (err) {
-					if (isQuotaError(err)) {
-						if (await ParsedTableCache._evictOldest(db, storeName, 5) > 0) try {
-							await ParsedTableCache._putRecord(db, storeName, record);
-							return true;
-						} catch (retryErr) {
-							console.warn("[ParsedTableCache] Quota exceeded even after eviction for", tableId, retryErr?.message || retryErr);
-							return false;
-						}
-						console.warn("[ParsedTableCache] Quota exceeded for", tableId);
-						return false;
-					}
-					console.warn("[ParsedTableCache] Write failed for", tableId, err?.message || err);
-					return false;
-				}
-			})();
-			const pendingEntry = {
-				promise: writePromise,
-				hash
-			};
-			_pendingWrites.set(key, pendingEntry);
-			writePromise.finally(() => {
-				if (_pendingWrites.get(key) === pendingEntry) _pendingWrites.delete(key);
-			});
-			return writePromise;
-		}
-		/**
-		* Declarative cache-or-parse helper designed for any DB table loader.
-		*
-		* @param {object} options
-		* @param {string} options.tableId - Logical table identifier (e.g. 'itemInfo')
-		* @param {string|string[]} options.sourceKey - Source file path(s)
-		* @param {ArrayBuffer|ArrayBufferView|Array<ArrayBuffer|ArrayBufferView>} options.buffers - Raw file bytes
-		* @param {string} [options.charpage='default'] - Encoding used while parsing
-		* @param {number} [options.parserVersion=1] - Bump when parser output schema changes
-		* @param {string} [options.namespace] - Cache namespace (defaults to remoteClient + cacheVersion)
-		* @param {function(): Promise<any>|any} options.parse - Parser callback invoked on cache miss
-		* @param {function(any): boolean} [options.shouldCache] - Optional predicate; returning false skips caching and removes any stale entry
-		* @param {function(): Promise<Array<{path: string, hash: string}>>|Array<{path: string, hash: string}>} [options.getDependencies] - Optional resolver returning tracked dependency hashes after parse
-		* @param {function(Array<{path: string, hash: string}>): Promise<boolean>|boolean} [options.validateDependencies] - Optional validator checked before serving a cached entry that has dependencies
-		* @returns {Promise<{data: any, fromCache: boolean, hash: string|null}>}
-		*/
-		static async getOrParse({ tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse, shouldCache, getDependencies, validateDependencies }) {
-			if (!ParsedTableCache.isEnabled()) return {
-				data: await parse(),
-				fromCache: false,
-				hash: null
-			};
-			let hash = null;
-			try {
-				hash = await ParsedTableCache.computeBytesHash(buffers);
-				const cached = await ParsedTableCache.get(tableId, sourceKey, charpage, namespace);
-				if (cached && cached.hash === hash && cached.parserVersion === parserVersion && cached.payload !== void 0) {
-					let depsValid = true;
-					if (Array.isArray(cached.dependencies) && cached.dependencies.length > 0) {
-						if (typeof validateDependencies !== "function") depsValid = false;
-						else depsValid = Boolean(await validateDependencies(cached.dependencies));
-					}
-					if (depsValid) {
-						ParsedTableCache._touch(cached);
-						return {
-							data: cached.payload,
-							fromCache: true,
-							hash
-						};
-					}
-				}
-			} catch (err) {
-				console.warn("[ParsedTableCache] Lookup failed, falling back to parser:", err?.message || err);
-			}
-			const data = await parse();
-			if (!(typeof shouldCache === "function" ? !!shouldCache(data) : true)) ParsedTableCache.delete(tableId, sourceKey, charpage, namespace);
-			else if (hash && data !== null && data !== void 0) {
-				let dependencies = [];
-				if (typeof getDependencies === "function") try {
-					const resolvedDeps = await getDependencies();
-					if (Array.isArray(resolvedDeps)) dependencies = resolvedDeps;
-				} catch (_err) {
-					dependencies = [];
-				}
-				ParsedTableCache.set({
-					tableId,
-					sourceKey,
-					charpage,
-					hash,
-					payload: data,
-					parserVersion,
-					namespace,
-					dependencies
-				});
-			}
-			return {
-				data,
-				fromCache: false,
-				hash
-			};
-		}
-		/**
-		* Wait for all in-flight background writes to complete (useful for tests/diagnostics).
-		*
-		* @returns {Promise<void>}
-		*/
-		static async flush() {
-			if (_pendingWrites.size === 0) return;
-			await Promise.allSettled(Array.from(_pendingWrites.values(), (entry) => entry.promise));
-		}
-		/**
-		* Delete a single cached parsed table entry.
-		*
-		* @param {string} tableId
-		* @param {string|string[]} sourceKey
-		* @param {string} [charpage='default']
-		* @param {string} [namespace]
-		* @returns {Promise<boolean>}
-		*/
-		static async delete(tableId, sourceKey, charpage = "default", namespace = ParsedTableCache.getDefaultNamespace()) {
-			const db = await ResourceCache.open();
-			if (!db) return false;
-			const storeName = ResourceCache.parsedTablesStoreName;
-			if (!db.objectStoreNames.contains(storeName)) return false;
-			const key = ParsedTableCache.makeKey(tableId, namespace, sourceKey, charpage);
-			try {
-				const tx = db.transaction(storeName, "readwrite");
-				tx.objectStore(storeName).delete(key);
-				await awaitTransaction(tx);
-				return true;
-			} catch (err) {
-				console.warn("[ParsedTableCache] Delete failed for", tableId, err?.message || err);
-				return false;
-			}
-		}
-		/**
-		* Clear cached parsed tables for a specific tableId, or all parsed tables if omitted.
-		* Never touches the raw `resources` store.
-		*
-		* @param {string|null} [tableId=null]
-		* @returns {Promise<boolean>}
-		*/
-		static async clear(tableId = null) {
-			const db = await ResourceCache.open();
-			if (!db) return false;
-			const storeName = ResourceCache.parsedTablesStoreName;
-			if (!db.objectStoreNames.contains(storeName)) return false;
-			try {
-				const tx = db.transaction(storeName, "readwrite");
-				const store = tx.objectStore(storeName);
-				if (!tableId) {
-					store.clear();
-					await awaitTransaction(tx);
-					return true;
-				}
-				const index = store.index("byTableId");
-				const range = typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(tableId) : tableId;
-				await new Promise((resolve, reject) => {
-					const cursorReq = index.openCursor(range);
-					cursorReq.onsuccess = (event) => {
-						const cursor = event.target.result;
-						if (cursor) {
-							cursor.delete();
-							cursor.continue();
-						} else resolve();
-					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
-				});
-				await awaitTransaction(tx);
-				return true;
-			} catch (err) {
-				console.warn("[ParsedTableCache] Clear failed:", err?.message || err);
-				return false;
-			}
-		}
-		/**
-		* Retrieve parsed table cache statistics.
-		*
-		* @param {string|null} [tableId=null]
-		* @returns {Promise<{available: boolean, count: number, tableId: string|null}>}
-		*/
-		static async getStats(tableId = null) {
-			const db = await ResourceCache.open();
-			if (!db) return {
-				available: false,
-				count: 0,
-				tableId
-			};
-			const storeName = ResourceCache.parsedTablesStoreName;
-			if (!db.objectStoreNames.contains(storeName)) return {
-				available: false,
-				count: 0,
-				tableId
-			};
-			try {
-				const store = db.transaction(storeName, "readonly").objectStore(storeName);
-				const source = tableId ? store.index("byTableId") : store;
-				const range = tableId && typeof IDBKeyRange !== "undefined" && IDBKeyRange.only ? IDBKeyRange.only(tableId) : tableId || void 0;
-				let count = 0;
-				await new Promise((resolve, reject) => {
-					const cursorReq = range !== void 0 ? source.openCursor(range) : source.openCursor();
-					cursorReq.onsuccess = (event) => {
-						const cursor = event.target.result;
-						if (cursor) {
-							count++;
-							cursor.continue();
-						} else resolve();
-					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Cursor failed"));
-				});
-				return {
-					available: true,
-					count,
-					tableId
-				};
-			} catch (err) {
-				console.warn("[ParsedTableCache] getStats failed:", err?.message || err);
-				return {
-					available: false,
-					count: 0,
-					tableId
-				};
-			}
-		}
-		/**
-		* Lazily update lastAccessed timestamp for LRU eviction.
-		*
-		* @param {object} entry
-		* @param {number} [now=Date.now()]
-		* @returns {Promise<void>}
-		*/
-		static async _touch(entry, now = Date.now()) {
-			if (!entry || !entry.key) return;
-			if (typeof entry.lastAccessed === "number" && now - entry.lastAccessed < TOUCH_THROTTLE_MS) return;
-			if (_pendingWrites.has(entry.key)) return;
-			const db = await ResourceCache.open();
-			if (!db) return;
-			const storeName = ResourceCache.parsedTablesStoreName;
-			if (!db.objectStoreNames.contains(storeName)) return;
-			try {
-				const tx = db.transaction(storeName, "readwrite");
-				const store = tx.objectStore(storeName);
-				const current = await promisifyRequest(store.get(entry.key));
-				if (current && current.hash === entry.hash) store.put({
-					...current,
-					lastAccessed: now
-				});
-				await awaitTransaction(tx);
-			} catch (_err) {}
-		}
-		static async _putRecord(db, storeName, record) {
-			const tx = db.transaction(storeName, "readwrite");
-			tx.objectStore(storeName).put(record);
-			await awaitTransaction(tx);
-		}
-		static async _evictOldest(db, storeName, maxEntries) {
-			let evicted = 0;
-			try {
-				const tx = db.transaction(storeName, "readwrite");
-				const index = tx.objectStore(storeName).index("byLastAccessed");
-				await new Promise((resolve, reject) => {
-					const cursorReq = index.openCursor();
-					cursorReq.onsuccess = (event) => {
-						const cursor = event.target.result;
-						if (cursor && evicted < maxEntries) {
-							cursor.delete();
-							evicted++;
-							cursor.continue();
-						} else resolve();
-					};
-					cursorReq.onerror = () => reject(cursorReq.error || /* @__PURE__ */ new Error("Eviction cursor failed"));
-				});
-				await awaitTransaction(tx);
-			} catch (_err) {}
-			return evicted;
-		}
-	};
-}));
 // src/DB/Items/ItemRandomOptionTable.js
 var ItemRandomOptionTable_default;
 var init_ItemRandomOptionTable = __esmMin((() => {
@@ -407286,57 +407446,74 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 	function loadLaphineSysFile(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
+				if (!buffer || !(buffer.byteLength > 0)) return;
 				const userCharpage = resolveUserCharpage();
-				ctx.AddLaphineSysItem = (key, ItemID, NeedCount, NeedRefineMin, NeedRefineMax, NeedSource_String) => {
-					const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
-					const decoded_NeedSource_String = NeedSource_String && NeedSource_String.length > 1 ? userStringDecoder.decode(NeedSource_String, userCharpage) : "";
-					LaphineSysTable[decoded_key] = {
-						ItemID,
-						NeedCount,
-						NeedRefineMin,
-						NeedRefineMax,
-						SourceItems: new Array(),
-						NeedSource_String: decoded_NeedSource_String
-					};
-					return 1;
-				};
-				ctx.AddLaphineSysSourceItem = (key, name, count, ItemID) => {
-					const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
-					const decoded_name = name && name.length > 1 ? userStringDecoder.decode(name) : "";
-					LaphineSysTable[decoded_key].SourceItems.push({
-						name: decoded_name,
-						count,
-						id: ItemID
-					});
-					return 1;
-				};
-				lua.mountFile("lapineddukddakbox.lub", buffer);
-				await lua.doFile("lapineddukddakbox.lub");
-				lua.doStringSync(`
-						function main_laphynesys()
-                            for key, value in pairs(tblLapineDdukddakBox.sources) do
-                                result, msg = AddLaphineSysItem(key, value.ItemID, value.NeedCount, value.NeedRefineMin, value.NeedRefineMax, value.NeedSource_String)
-                                if not result then
-                                    return false, msg
-                                end
-                                for _, item in ipairs(value.SourceItems) do
-                                    result, msg = AddLaphineSysSourceItem(key, item[1], item[2], item[3])
-                                    if not result then
-                                        return false, msg
-                                    end
-
-                                end
-                            end
-                        end
-                        main_laphynesys()
-					`);
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "laphineSys",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: ITEM_INFO_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const result = {};
+						const ctx = lua.ctx;
+						ctx.AddLaphineSysItem = (key, ItemID, NeedCount, NeedRefineMin, NeedRefineMax, NeedSource_String) => {
+							const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
+							const decoded_NeedSource_String = NeedSource_String && NeedSource_String.length > 1 ? userStringDecoder.decode(NeedSource_String, userCharpage) : "";
+							result[decoded_key] = {
+								ItemID,
+								NeedCount,
+								NeedRefineMin,
+								NeedRefineMax,
+								SourceItems: [],
+								NeedSource_String: decoded_NeedSource_String
+							};
+							return 1;
+						};
+						ctx.AddLaphineSysSourceItem = (key, name, count, ItemID) => {
+							const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
+							const decoded_name = name && name.length > 1 ? userStringDecoder.decode(name) : "";
+							result[decoded_key].SourceItems.push({
+								name: decoded_name,
+								count,
+								id: ItemID
+							});
+							return 1;
+						};
+						try {
+							lua.mountFile("lapineddukddakbox.lub", buffer);
+							await lua.doFile("lapineddukddakbox.lub");
+							lua.doStringSync(`
+									function main_laphynesys()
+										for key, value in pairs(tblLapineDdukddakBox.sources) do
+											result, msg = AddLaphineSysItem(key, value.ItemID, value.NeedCount, value.NeedRefineMin, value.NeedRefineMax, value.NeedSource_String)
+											if not result then
+												return false, msg
+											end
+											for _, item in ipairs(value.SourceItems) do
+												result, msg = AddLaphineSysSourceItem(key, item[1], item[2], item[3])
+												if not result then
+													return false, msg
+												end
+											end
+										end
+									end
+									main_laphynesys()
+								`);
+						} finally {
+							lua.unmountFile("lapineddukddakbox.lub");
+						}
+						return result;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(LaphineSysTable, parsed);
 			} catch (error) {
 				console.error("[loadLaphineSysFile] Error: ", error);
 			} finally {
-				lua.unmountFile("lapineddukddakbox.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -407344,58 +407521,75 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 	function loadLaphineUpgFile(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
+				if (!buffer || !(buffer.byteLength > 0)) return;
 				const userCharpage = resolveUserCharpage();
-				ctx.AddLaphineUpgradeItem = (key, ItemID, NeedCount, NeedRefineMin, NeedRefineMax, NeedSource_String, NeedOptionNumMin, NotSocketEnchantItem) => {
-					const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
-					const decoded_NeedSource_String = NeedSource_String && NeedSource_String.length > 1 ? userStringDecoder.decode(NeedSource_String, userCharpage) : "";
-					LaphineUpgTable[decoded_key] = {
-						ItemID,
-						NeedCount,
-						NeedRefineMin,
-						NeedRefineMax,
-						NeedOptionNumMin,
-						NotSocketEnchantItem,
-						TargetItems: new Array(),
-						NeedSource_String: decoded_NeedSource_String
-					};
-					return 1;
-				};
-				ctx.AddLaphineUpgradeTargetItem = (key, name, ItemID) => {
-					const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
-					const decoded_name = name && name.length > 1 ? userStringDecoder.decode(name) : "";
-					LaphineUpgTable[decoded_key].TargetItems.push({
-						name: decoded_name,
-						id: ItemID
-					});
-					return 1;
-				};
-				lua.mountFile("lapineupgradebox.lub", buffer);
-				await lua.doFile("lapineupgradebox.lub");
-				lua.doStringSync(`
-						function main_laphyneupg()
-                            for key, value in pairs(tblLapineUpgradeBox.targets) do
-                                result, msg = AddLaphineUpgradeItem(key, value.ItemID, value.NeedCount, value.NeedRefineMin, value.NeedRefineMax, value.NeedSource_String, value.NeedOptionNumMin, value.NotSocketEnchantItem)
-                                if not result then
-                                    return false, msg
-                                end
-                                for _, item in ipairs(value.TargetItems) do
-                                    result, msg = AddLaphineUpgradeTargetItem(key, item[1], item[2])
-                                    if not result then
-                                        return false, msg
-                                    end
-
-                                end
-                            end
-                        end
-                        main_laphyneupg()
-					`);
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "laphineUpg",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: ITEM_INFO_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const result = {};
+						const ctx = lua.ctx;
+						ctx.AddLaphineUpgradeItem = (key, ItemID, NeedCount, NeedRefineMin, NeedRefineMax, NeedSource_String, NeedOptionNumMin, NotSocketEnchantItem) => {
+							const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
+							const decoded_NeedSource_String = NeedSource_String && NeedSource_String.length > 1 ? userStringDecoder.decode(NeedSource_String, userCharpage) : "";
+							result[decoded_key] = {
+								ItemID,
+								NeedCount,
+								NeedRefineMin,
+								NeedRefineMax,
+								NeedOptionNumMin,
+								NotSocketEnchantItem,
+								TargetItems: [],
+								NeedSource_String: decoded_NeedSource_String
+							};
+							return 1;
+						};
+						ctx.AddLaphineUpgradeTargetItem = (key, name, ItemID) => {
+							const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
+							const decoded_name = name && name.length > 1 ? userStringDecoder.decode(name) : "";
+							result[decoded_key].TargetItems.push({
+								name: decoded_name,
+								id: ItemID
+							});
+							return 1;
+						};
+						try {
+							lua.mountFile("lapineupgradebox.lub", buffer);
+							await lua.doFile("lapineupgradebox.lub");
+							lua.doStringSync(`
+									function main_laphyneupg()
+										for key, value in pairs(tblLapineUpgradeBox.targets) do
+											result, msg = AddLaphineUpgradeItem(key, value.ItemID, value.NeedCount, value.NeedRefineMin, value.NeedRefineMax, value.NeedSource_String, value.NeedOptionNumMin, value.NotSocketEnchantItem)
+											if not result then
+												return false, msg
+											end
+											for _, item in ipairs(value.TargetItems) do
+												result, msg = AddLaphineUpgradeTargetItem(key, item[1], item[2])
+												if not result then
+													return false, msg
+												end
+											end
+										end
+									end
+									main_laphyneupg()
+								`);
+						} finally {
+							lua.unmountFile("lapineupgradebox.lub");
+						}
+						return result;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(LaphineUpgTable, parsed);
 			} catch (error) {
 				console.error("[loadLaphineUpgFile] Error: ", error);
 			} finally {
-				lua.unmountFile("lapineupgradebox.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -407403,31 +407597,49 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 	function loadItemDBTable(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddDBItemName = (baseItem, itemID) => {
-					const decoded_baseItem = baseItem && baseItem.length > 1 ? userStringDecoder.decode(baseItem) : null;
-					ItemDBNameTbl[decoded_baseItem] = itemID;
-					return 1;
-				};
-				lua.mountFile("ItemDBNameTbl.lub", buffer);
-				await lua.doFile("ItemDBNameTbl.lub");
-				lua.doStringSync(`
-						function main_itemDBTable()
-                            for key, value in pairs(ItemDBNameTbl) do
-                                result, msg = AddDBItemName(key, value)
-                                if not result then
-                                    return false, msg
-                                end
-                        	end
-						end
-                        main_itemDBTable()
-					`);
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "itemDBNameTbl",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: "default",
+					parserVersion: ITEM_INFO_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const names = {};
+						const ctx = lua.ctx;
+						ctx.AddDBItemName = (baseItem, itemID) => {
+							const decoded_baseItem = baseItem && baseItem.length > 1 ? userStringDecoder.decode(baseItem) : null;
+							names[decoded_baseItem] = itemID;
+							return 1;
+						};
+						try {
+							lua.mountFile("ItemDBNameTbl.lub", buffer);
+							await lua.doFile("ItemDBNameTbl.lub");
+							lua.doStringSync(`
+									function main_itemDBTable()
+										for key, value in pairs(ItemDBNameTbl) do
+											result, msg = AddDBItemName(key, value)
+											if not result then
+												return false, msg
+											end
+										end
+									end
+									main_itemDBTable()
+								`);
+						} finally {
+							lua.unmountFile("ItemDBNameTbl.lub");
+						}
+						return names;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(ItemDBNameTbl, parsed);
 			} catch (error) {
 				console.error("[loadItemDBTable] Error: ", error);
 			} finally {
-				lua.unmountFile("ItemDBNameTbl.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -410627,78 +410839,93 @@ var init_ResourceTableRows = __esmMin((() => {
 function loadWeaponTable(filename, callback, onEnd) {
 	Client.loadFile(filename, async function(file) {
 		try {
-			console.log("Loading file \"" + filename + "\"...");
 			const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-			const ctx = lua.ctx;
-			ctx.AddWeaponName = (weaponID, weaponName) => {
-				const decoded_weaponName = weaponName && weaponName.length > 0 ? userStringDecoder$2.decode(weaponName) : "";
-				WeaponName[weaponID] = decoded_weaponName;
-				return 1;
-			};
-			ctx.AddWeaponHitSound = (weaponID, soundFile) => {
-				const decoded_soundFile = soundFile && soundFile.length > 0 ? userStringDecoder$2.decode(soundFile) : "";
-				WeaponSound[weaponID] = decoded_soundFile;
-				return 1;
-			};
-			ctx.AddExpansionWeapon = (weaponID, expansionWeaponID) => {
-				WeaponTypeExpansion[weaponID] = expansionWeaponID;
-				return 1;
-			};
-			lua.mountFile("weapontable.lub", buffer);
-			await lua.doFile("weapontable.lub");
-			lua.doStringSync(`  
-						function main_weapontable()  
-							-- Process WeaponNameTable  
-							if type(WeaponNameTable) == "table" then  
-								for weaponID, weaponName in pairs(WeaponNameTable) do  
-									result, msg = AddWeaponName(weaponID, weaponName)  
-									if not result then  
-										return false, msg  
-									end  
-								end  
-							end  
-							
-							-- Process WeaponHitWaveNameTable  (seems like gravity is still using the hardcoded sound files)
-							-- uncomment this if you want to use the custom sound files
-							--if type(WeaponHitWaveNameTable) == "table" then  
-							--	for weaponID, soundFile in pairs(WeaponHitWaveNameTable) do  
-							--		result, msg = AddWeaponHitSound(weaponID, soundFile)  
-							--		if not result then  
-							--			return false, msg  
-							--		end  
-							--	end  
-							--end  
+			if (!buffer || !(buffer.byteLength > 0)) return;
+			const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+				lua,
+				tableId: "weaponTable",
+				sourceKey: filename,
+				buffers: [buffer],
+				charpage: "default",
+				parserVersion: WEAPON_TABLE_PARSER_VERSION,
+				parse: async () => {
+					console.log("Loading file \"" + filename + "\"...");
+					const weapons = {};
+					const hitSounds = {};
+					const expansions = {};
+					const ctx = lua.ctx;
+					ctx.AddWeaponName = (weaponID, weaponName) => {
+						weapons[weaponID] = weaponName && weaponName.length > 0 ? userStringDecoder$2.decode(weaponName) : "";
+						return 1;
+					};
+					ctx.AddWeaponHitSound = (weaponID, soundFile) => {
+						hitSounds[weaponID] = soundFile && soundFile.length > 0 ? userStringDecoder$2.decode(soundFile) : "";
+						return 1;
+					};
+					ctx.AddExpansionWeapon = (weaponID, expansionWeaponID) => {
+						expansions[weaponID] = expansionWeaponID;
+						return 1;
+					};
+					try {
+						lua.mountFile("weapontable.lub", buffer);
+						await lua.doFile("weapontable.lub");
+						lua.doStringSync(`
+								function main_weapontable()
+									if type(WeaponNameTable) == "table" then
+										for weaponID, weaponName in pairs(WeaponNameTable) do
+											result, msg = AddWeaponName(weaponID, weaponName)
+											if not result then
+												return false, msg
+											end
+										end
+									end
 
-							-- Process WeaponTypeExpansionTable
-							if type(Expansion_Weapon_IDs) == "table" then  
-								for weaponID, expansionWeaponID in pairs(Expansion_Weapon_IDs) do  
-									result, msg = AddExpansionWeapon(weaponID, expansionWeaponID)  
-									if not result then  
-										return false, msg  
-									end  
-								end  
-							end  
-							
-							return true, "success"  
-						end  
-						main_weapontable()  
-					`);
+									if type(Expansion_Weapon_IDs) == "table" then
+										for weaponID, expansionWeaponID in pairs(Expansion_Weapon_IDs) do
+											result, msg = AddExpansionWeapon(weaponID, expansionWeaponID)
+											if not result then
+												return false, msg
+											end
+										end
+									end
+
+									return true, "success"
+								end
+								main_weapontable()
+							`);
+					} finally {
+						lua.unmountFile("weapontable.lub");
+					}
+					return {
+						weapons,
+						hitSounds,
+						expansions
+					};
+				}
+			});
+			if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+			if (parsed) {
+				Object.assign(WeaponName, parsed.weapons);
+				Object.assign(WeaponSound, parsed.hitSounds);
+				Object.assign(WeaponTypeExpansion, parsed.expansions);
+			}
 		} catch (error) {
 			console.error("[loadWeaponTable] Error: ", error);
 		} finally {
-			lua.unmountFile("weapontable.lub");
 			onEnd();
 		}
 	}, onEnd);
 }
-var userStringDecoder$2;
+var WEAPON_TABLE_PARSER_VERSION, userStringDecoder$2;
 var init_WeaponTableLoader = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_WeaponTable();
 	init_WeaponHitSoundTable();
 	init_WeaponTypeExpansion();
 	init_Client();
+	WEAPON_TABLE_PARSER_VERSION = 1;
 	userStringDecoder$2 = CodepageManager;
 }));
 // src/DB/TownInfo.js
@@ -412038,114 +412265,127 @@ function createMapLoaders(getUserCharpage) {
 		}
 		async function processWorldMapLua() {
 			try {
-				const ctx = lua.ctx;
-				ctx.AddWorldMapCategory = (id, name, tableKey) => {
-					const decodedName = userStringDecoder.decode(name);
-					const decodedId = userStringDecoder.decode(id);
-					const decodedTableKey = userStringDecoder.decode(tableKey);
-					WorldMap_default$3.push({
-						id: decodedId || decodedTableKey,
-						ep_from: 0,
-						ep_to: 99,
-						name: decodedName,
-						maps: [],
-						_tableKey: decodedTableKey
-					});
-					return 1;
-				};
-				ctx.AddMapToWorld = (dgIndex, worldTableKey, rswName, left, top, right, bottom, nameDisplay, level, mapType) => {
-					const decodedTableKey = userStringDecoder.decode(worldTableKey);
-					let decodedRsw = userStringDecoder.decode(rswName);
-					const decodedName = userStringDecoder.decode(nameDisplay, resolveUserCharpage());
-					const decodedLevel = level ? userStringDecoder.decode(level) : "";
-					const world = WorldMap_default$3.find((w) => w._tableKey === decodedTableKey);
-					if (mapType === 1) {
-						const originalMap = world.maps.find((m) => m.index === dgIndex && m.type === 0);
-						if (originalMap) decodedRsw = originalMap.id;
-					}
-					if (world) {
-						const mapId = decodedRsw.toLowerCase().replace(".rsw", "").replace(".gat", "");
-						world.maps.push({
-							index: dgIndex,
-							id: mapId,
-							ep_from: 0,
-							ep_to: 99,
-							name: decodedName,
-							top,
-							left,
-							width: right - left,
-							height: bottom - top,
-							moblevel: decodedLevel,
-							type: mapType
-						});
-					}
-					return 1;
-				};
-				for (let i = 0; i < loadedBuffers.length; i++) {
-					const f = loadedBuffers[i];
-					const buffer = f.data instanceof ArrayBuffer ? new Uint8Array(f.data) : f.data;
-					lua.mountFile(f.name, buffer);
-					await lua.doFile(f.name);
-				}
-				WorldMap_default$3.splice(0, WorldMap_default$3.length);
-				lua.doStringSync(`
-					function main_worldmap_process()
-						if World_List == nil then return end
+				const userCharpage = resolveUserCharpage();
+				const sourceKeys = loadedBuffers.map((f) => dirPath + f.name);
+				const rawBuffers = loadedBuffers.map((f) => f.data instanceof ArrayBuffer ? new Uint8Array(f.data) : f.data);
+				const { data: parsedWorlds, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "worldMapInfo",
+					sourceKey: sourceKeys,
+					buffers: rawBuffers,
+					charpage: userCharpage,
+					parserVersion: MAP_LUA_PARSER_VERSION,
+					parse: async () => {
+						const worlds = [];
+						const ctx = lua.ctx;
+						ctx.AddWorldMapCategory = (id, name, tableKey) => {
+							const decodedName = userStringDecoder.decode(name);
+							const decodedId = userStringDecoder.decode(id);
+							const decodedTableKey = userStringDecoder.decode(tableKey);
+							worlds.push({
+								id: decodedId || decodedTableKey,
+								ep_from: 0,
+								ep_to: 99,
+								name: decodedName,
+								maps: [],
+								_tableKey: decodedTableKey
+							});
+							return 1;
+						};
+						ctx.AddMapToWorld = (dgIndex, worldTableKey, rswName, left, top, right, bottom, nameDisplay, level, mapType) => {
+							const decodedTableKey = userStringDecoder.decode(worldTableKey);
+							let decodedRsw = userStringDecoder.decode(rswName);
+							const decodedName = userStringDecoder.decode(nameDisplay, userCharpage);
+							const decodedLevel = level ? userStringDecoder.decode(level) : "";
+							const world = worlds.find((w) => w._tableKey === decodedTableKey);
+							if (mapType === 1 && world) {
+								const originalMap = world.maps.find((m) => m.index === dgIndex && m.type === 0);
+								if (originalMap) decodedRsw = originalMap.id;
+							}
+							if (world) {
+								const mapId = decodedRsw.toLowerCase().replace(".rsw", "").replace(".gat", "");
+								world.maps.push({
+									index: dgIndex,
+									id: mapId,
+									ep_from: 0,
+									ep_to: 99,
+									name: decodedName,
+									top,
+									left,
+									width: right - left,
+									height: bottom - top,
+									moblevel: decodedLevel,
+									type: mapType
+								});
+							}
+							return 1;
+						};
+						try {
+							for (let i = 0; i < loadedBuffers.length; i++) {
+								lua.mountFile(loadedBuffers[i].name, rawBuffers[i]);
+								await lua.doFile(loadedBuffers[i].name);
+							}
+							lua.doStringSync(`
+								function main_worldmap_process()
+									if World_List == nil then return end
 
-						for _, worldData in ipairs(World_List) do
-							-- worldData structure: { Name, MainTableName, DungeonTableName, BgImage }
-							local worldName = worldData[1]
-							local mainTableStr = worldData[2]
-							local dgTableStr = worldData[3]
-							local resourceStr = worldData[4]
+									for _, worldData in ipairs(World_List) do
+										local worldName = worldData[1]
+										local mainTableStr = worldData[2]
+										local dgTableStr = worldData[3]
+										local resourceStr = worldData[4]
 
-							-- Add the world category
-							AddWorldMapCategory(resourceStr, worldName, mainTableStr)
+										AddWorldMapCategory(resourceStr, worldName, mainTableStr)
 
-							-- Fetch the actual table using the string name (global variable)
-							local mapTable = _G[mainTableStr]
+										local mapTable = _G[mainTableStr]
 
-							if mapTable ~= nil then
-								for _, mapEntry in ipairs(mapTable) do
-									-- mapEntry structure: { Index, "map.rsw", left, top, right, bottom, LocalizedName, ... }
-									local index = mapEntry[1]
-									local rswName = mapEntry[2]
-									local left = mapEntry[3]
-									local top = mapEntry[4]
-									local right = mapEntry[5]
-									local bottom = mapEntry[6]
-									local nameDisplay = mapEntry[7] or "" -- This is resolved from WORLD_MSGID by Lua automatically
-									local level = mapEntry[8] or 0
+										if mapTable ~= nil then
+											for _, mapEntry in ipairs(mapTable) do
+												local index = mapEntry[1]
+												local rswName = mapEntry[2]
+												local left = mapEntry[3]
+												local top = mapEntry[4]
+												local right = mapEntry[5]
+												local bottom = mapEntry[6]
+												local nameDisplay = mapEntry[7] or ""
+												local level = mapEntry[8] or 0
 
-									AddMapToWorld(index, mainTableStr, rswName, left, top, right, bottom, nameDisplay, level, 0)
+												AddMapToWorld(index, mainTableStr, rswName, left, top, right, bottom, nameDisplay, level, 0)
+											end
+										end
+
+										mapTable = _G[dgTableStr]
+
+										if mapTable ~= nil then
+											for _, mapEntry in ipairs(mapTable) do
+												local index = mapEntry[1]
+												local left = mapEntry[2]
+												local top = mapEntry[3]
+												local right = mapEntry[4]
+												local bottom = mapEntry[5]
+												local nameDisplay = mapEntry[6] or ""
+												local level = mapEntry[7] or 0
+
+												AddMapToWorld(index, mainTableStr, "", left, top, right, bottom, nameDisplay, level, 1)
+											end
+										end
+
+									end
 								end
-							end
-
-							mapTable = _G[dgTableStr]
-
-							if mapTable ~= nil then
-								for _, mapEntry in ipairs(mapTable) do
-									local index = mapEntry[1]
-									local left = mapEntry[2]
-									local top = mapEntry[3]
-									local right = mapEntry[4]
-									local bottom = mapEntry[5]
-									local nameDisplay = mapEntry[6] or ""
-									local level = mapEntry[7] or 0
-
-									AddMapToWorld(index, mainTableStr, "", left, top, right, bottom, nameDisplay, level, 1)
-								end
-							end
-
-						end
-					end
-					main_worldmap_process()
-				`);
-				WorldMap_default$3.forEach((w) => delete w._tableKey);
+								main_worldmap_process()
+							`);
+						} finally {
+							loadedBuffers.forEach((f) => lua.unmountFile(f.name));
+						}
+						worlds.forEach((w) => delete w._tableKey);
+						return worlds;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + dirPath + "worldviewdata_*.lub\" from parsed cache.");
+				if (Array.isArray(parsedWorlds)) WorldMap_default$3.splice(0, WorldMap_default$3.length, ...parsedWorlds);
 			} catch (e) {
 				console.error("[loadWorldMapInfo] Lua Error:", e);
 			} finally {
-				loadedBuffers.forEach((f) => lua.unmountFile(f.name));
 				if (onEnd) onEnd();
 			}
 		}
@@ -412153,60 +412393,107 @@ function createMapLoaders(getUserCharpage) {
 	}
 	function loadTownInfoFile(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
-			console.log("Loading file \"" + filename + "\"...");
 			try {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddTownInfo = function AddTownInfo(mapName, name, X, Y, TYPE) {
-					mapName = userStringDecoder.decode(mapName);
-					exports$1[mapName] = [];
-					exports$1[mapName].push({
-						Name: userStringDecoder.decode(name, resolveUserCharpage()),
-						X,
-						Y,
-						Type: TYPE
-					});
-				};
-				lua.mountFile(filename, buffer);
-				await lua.doFile(filename);
-				lua.doStringSync("main()");
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const userCharpage = resolveUserCharpage();
+				const { data: parsedTowns, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "townInfo",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: MAP_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const towns = {};
+						const ctx = lua.ctx;
+						ctx.AddTownInfo = function AddTownInfo(mapName, name, X, Y, TYPE) {
+							mapName = userStringDecoder.decode(mapName);
+							towns[mapName] = [];
+							towns[mapName].push({
+								Name: userStringDecoder.decode(name, userCharpage),
+								X,
+								Y,
+								Type: TYPE
+							});
+						};
+						try {
+							lua.mountFile(filename, buffer);
+							await lua.doFile(filename);
+							lua.doStringSync("main()");
+						} finally {
+							lua.unmountFile(filename);
+						}
+						return towns;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsedTowns) Object.assign(exports$1, parsedTowns);
 			} catch (error) {
 				console.error("[loadTownInfoFile] Error: ", error);
 			} finally {
-				lua.unmountFile(filename);
 				onEnd();
 			}
 		}, onEnd);
 	}
 	function loadPrivateAirship(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
-			console.log("Loading file \"" + filename + "\"...");
 			let success = false;
 			try {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: parsedAirship, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "privateAirship",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: "default",
+					parserVersion: MAP_LUA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const startable = [];
+						const endable = [];
+						const needItems = [];
+						const ctx = lua.ctx;
+						ctx.InsertStartableMap = (mapName) => {
+							startable.push(userStringDecoder.decode(mapName));
+							return 1;
+						};
+						ctx.InsertEndableMap = (mapName) => {
+							endable.push(userStringDecoder.decode(mapName));
+							return 1;
+						};
+						ctx.InsertNeedItem = (itemId) => {
+							needItems.push(itemId);
+							return 1;
+						};
+						try {
+							lua.mountFile(filename, buffer);
+							await lua.doFile(filename);
+							lua.doStringSync("main()");
+						} finally {
+							lua.unmountFile(filename);
+						}
+						return {
+							startable,
+							endable,
+							needItems
+						};
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
 				PrivateAirship$1.reset();
-				ctx.InsertStartableMap = (mapName) => {
-					PrivateAirship$1.addStartableMap(userStringDecoder.decode(mapName));
-					return 1;
-				};
-				ctx.InsertEndableMap = (mapName) => {
-					PrivateAirship$1.addEndableMap(userStringDecoder.decode(mapName));
-					return 1;
-				};
-				ctx.InsertNeedItem = (itemId) => {
-					PrivateAirship$1.addNeedItem(itemId);
-					return 1;
-				};
-				lua.mountFile(filename, buffer);
-				await lua.doFile(filename);
-				lua.doStringSync("main()");
+				if (parsedAirship) {
+					for (let i = 0; i < parsedAirship.startable.length; ++i) PrivateAirship$1.addStartableMap(parsedAirship.startable[i]);
+					for (let i = 0; i < parsedAirship.endable.length; ++i) PrivateAirship$1.addEndableMap(parsedAirship.endable[i]);
+					for (let i = 0; i < parsedAirship.needItems.length; ++i) PrivateAirship$1.addNeedItem(parsedAirship.needItems[i]);
+				}
 				success = PrivateAirship$1.isLoaded();
 			} catch (error) {
 				console.error("[loadPrivateAirship] Error: ", error);
 				PrivateAirship$1.reset();
 			} finally {
-				lua.unmountFile(filename);
 				onEnd(success);
 			}
 		}, () => onEnd(false));
@@ -412217,13 +412504,16 @@ function createMapLoaders(getUserCharpage) {
 		loadPrivateAirship
 	};
 }
+var MAP_LUA_PARSER_VERSION;
 var init_MapLoaders = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_WorldMap$3();
 	init_TownInfo();
 	init_PrivateAirship$3();
 	init_Client();
+	MAP_LUA_PARSER_VERSION = 1;
 }));
 // src/DB/Map/MapTable.js
 var MapInfo;
@@ -419316,32 +419606,50 @@ function createSignBoardDatabase(getUserCharpage) {
 	function loadSignBoardData(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddSignBoardData = (key, translation) => {
-					const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
-					const decoded_translation = translation && translation.length > 1 ? userStringDecoder.decode(translation) : null;
-					SignBoardTranslatedTable[decoded_key] = decoded_translation;
-					return 1;
-				};
-				lua.mountFile("Sign_Data.lub", buffer);
-				await lua.doFile("Sign_Data.lub");
-				lua.doStringSync(`
-						function main_SignBoardData()
-                            for key, value in pairs(SignBoardData) do
-                                result, msg = AddSignBoardData(key, value)
-                                if not result then
-                                    return false, msg
-                                end
-                        	end
-						end
-                        main_SignBoardData()
-					`);
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "signBoardData",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: "default",
+					parserVersion: SIGNBOARD_DATA_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const result = {};
+						const ctx = lua.ctx;
+						ctx.AddSignBoardData = (key, translation) => {
+							const decoded_key = key && key.length > 1 ? userStringDecoder.decode(key) : null;
+							const decoded_translation = translation && translation.length > 1 ? userStringDecoder.decode(translation) : null;
+							result[decoded_key] = decoded_translation;
+							return 1;
+						};
+						try {
+							lua.mountFile("Sign_Data.lub", buffer);
+							await lua.doFile("Sign_Data.lub");
+							lua.doStringSync(`
+									function main_SignBoardData()
+										for key, value in pairs(SignBoardData) do
+											result, msg = AddSignBoardData(key, value)
+											if not result then
+												return false, msg
+											end
+										end
+									end
+									main_SignBoardData()
+								`);
+						} finally {
+							lua.unmountFile("Sign_Data.lub");
+						}
+						return result;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsed) Object.assign(SignBoardTranslatedTable, parsed);
 			} catch (error) {
 				console.error("[loadSignBoardData] Error: ", error);
 			} finally {
-				lua.unmountFile("Sign_Data.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -419349,53 +419657,70 @@ function createSignBoardDatabase(getUserCharpage) {
 	function loadSignBoardList(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
-				const signBoardList = [];
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				ctx.AddSignBoard = (mapname, x, y, height, type, icon_location, description, color) => {
-					const decoded_mapname = mapname && mapname.length > 1 ? userStringDecoder.decode(mapname) : null;
-					const decoded_icon_location = icon_location && icon_location.length > 1 ? userStringDecoder.decode(icon_location) : null;
-					const decoded_description = description && description.length > 1 ? userStringDecoder.decode(description, resolveUserCharpage()) : null;
-					const decoded_color = color && color.length > 1 ? userStringDecoder.decode(color) : null;
-					signBoardList.push({
-						mapname: decoded_mapname,
-						x,
-						y,
-						height,
-						type,
-						icon_location: decoded_icon_location,
-						description: decoded_description,
-						color: decoded_color
-					});
-					return 1;
-				};
-				lua.mountFile("SignBoardList.lub", buffer);
-				await lua.doFile("SignBoardList.lub");
-				lua.doStringSync(`
-						function main_SignBoardList()
-                            for key, value in pairs(SignBoardList) do
-								local description = "";
-								local color = "";
-								if value[7] ~= nil then
-									description = value[7];
-								end
-								if value[8] ~= nil then
-									color = value[8];
-								end
-                                result, msg = AddSignBoard(value[1], value[2], value[3], value[4], value[5], value[6], description, color)
-                                if not result then
-                                    return false, msg
-                                end
-                        	end
-						end
-                        main_SignBoardList()
-					`);
-				SignBoardTable = preprocessSignboardData(signBoardList);
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const userCharpage = resolveUserCharpage();
+				const { data: parsedTable, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "signBoardList",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: SIGNBOARD_LIST_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const signBoardList = [];
+						const ctx = lua.ctx;
+						ctx.AddSignBoard = (mapname, x, y, height, type, icon_location, description, color) => {
+							const decoded_mapname = mapname && mapname.length > 1 ? userStringDecoder.decode(mapname) : null;
+							const decoded_icon_location = icon_location && icon_location.length > 1 ? userStringDecoder.decode(icon_location) : null;
+							const decoded_description = description && description.length > 1 ? userStringDecoder.decode(description, userCharpage) : null;
+							const decoded_color = color && color.length > 1 ? userStringDecoder.decode(color) : null;
+							signBoardList.push({
+								mapname: decoded_mapname,
+								x,
+								y,
+								height,
+								type,
+								icon_location: decoded_icon_location,
+								description: decoded_description,
+								color: decoded_color
+							});
+							return 1;
+						};
+						try {
+							lua.mountFile("SignBoardList.lub", buffer);
+							await lua.doFile("SignBoardList.lub");
+							lua.doStringSync(`
+									function main_SignBoardList()
+										for key, value in pairs(SignBoardList) do
+											local description = "";
+											local color = "";
+											if value[7] ~= nil then
+												description = value[7];
+											end
+											if value[8] ~= nil then
+												color = value[8];
+											end
+											result, msg = AddSignBoard(value[1], value[2], value[3], value[4], value[5], value[6], description, color)
+											if not result then
+												return false, msg
+											end
+										end
+									end
+									main_SignBoardList()
+								`);
+						} finally {
+							lua.unmountFile("SignBoardList.lub");
+						}
+						return preprocessSignboardData(signBoardList);
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsedTable) SignBoardTable = parsedTable;
 			} catch (error) {
 				console.error("[loadSignBoardList] Error: ", error);
 			} finally {
-				lua.unmountFile("SignBoardList.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -419434,10 +419759,14 @@ function createSignBoardDatabase(getUserCharpage) {
 		loadSignBoardList
 	};
 }
+var SIGNBOARD_DATA_PARSER_VERSION, SIGNBOARD_LIST_PARSER_VERSION;
 var init_SignBoardDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_Client();
+	SIGNBOARD_DATA_PARSER_VERSION = 1;
+	SIGNBOARD_LIST_PARSER_VERSION = 1;
 }));
 // src/DB/Map/NavigationSystem.js
 /**
@@ -419890,230 +420219,263 @@ function createSkillLoaders(DB, getUserCharpage) {
 	function loadSkillInfoList(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				const jobIdWithJT = { ...JobConst_default };
-				for (const [key, value] of Object.entries(JobConst_default)) jobIdWithJT[`JT_${key}`] = value;
-				ctx.JOBID = jobIdWithJT;
-				await lua.doString(`
-						if JOBID then
-							__JOBID_ORIGINAL = JOBID
-							JOBID = setmetatable({}, {
-								__index = function(t, k)
-									local id = __JOBID_ORIGINAL[k]
-									return id ~= nil and id or 0
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const userCharpage = resolveUserCharpage();
+				const { data: parsedSkills, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "skillInfoList",
+					sourceKey: filename,
+					buffers: [buffer],
+					charpage: userCharpage,
+					parserVersion: SKILL_INFO_PARSER_VERSION,
+					parse: async () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const skills = {};
+						const ctx = lua.ctx;
+						const jobIdWithJT = { ...JobConst_default };
+						for (const [key, value] of Object.entries(JobConst_default)) jobIdWithJT[`JT_${key}`] = value;
+						ctx.JOBID = jobIdWithJT;
+						await lua.doString(`
+								if JOBID then
+									__JOBID_ORIGINAL = JOBID
+									JOBID = setmetatable({}, {
+										__index = function(t, k)
+											local id = __JOBID_ORIGINAL[k]
+											return id ~= nil and id or 0
+										end
+									})
 								end
-							})
-						end
-					`);
-				ctx.AddSkillInfo = (skillId, resName, skillName, maxLv, spAmount, bSeperateLv, attackRange, skillScale) => {
-					const toArray = (v) => {
-						if (Array.isArray(v)) return v;
-						if (typeof v === "object" && v !== null) return Object.keys(v).map(Number).sort((a, b) => a - b).map((k) => v[k]);
-						return [];
-					};
-					SkillInfo[skillId] = {
-						Name: userStringDecoder.decode(resName),
-						SkillName: userStringDecoder.decode(skillName, resolveUserCharpage()),
-						MaxLv: maxLv,
-						SpAmount: toArray(spAmount),
-						bSeperateLv,
-						AttackRange: toArray(attackRange),
-						SkillScale: skillScale,
-						NeedSkillList: {},
-						_NeedSkillList: []
-					};
-					return 1;
-				};
-				ctx.AddSkillRequirement = (skillId, requiredSkillId, requiredLevel) => {
-					SkillInfo[skillId]._NeedSkillList.push([requiredSkillId, requiredLevel]);
-					return 1;
-				};
-				ctx.AddJobSkillRequirement = (skillId, jobId, requiredSkillId, requiredLevel) => {
-					if (!SkillInfo[skillId].NeedSkillList[jobId]) SkillInfo[skillId].NeedSkillList[jobId] = [];
-					SkillInfo[skillId].NeedSkillList[jobId].push([requiredSkillId, requiredLevel]);
-					return 1;
-				};
-				ctx.SKID = SkillConst_default;
-				await lua.doString(`
-						if SKID then
-							__SKID_ORIGINAL = SKID 
-
-							SKID = setmetatable({}, {
-								__index = function(t, k)
-								local id = __SKID_ORIGINAL[k]
-								return id ~= nil and id or 0 
+							`);
+						ctx.AddSkillInfo = (skillId, resName, skillName, maxLv, spAmount, bSeperateLv, attackRange, skillScale) => {
+							const toArray = (v) => {
+								if (Array.isArray(v)) return v;
+								if (typeof v === "object" && v !== null) return Object.keys(v).map(Number).sort((a, b) => a - b).map((k) => v[k]);
+								return [];
+							};
+							skills[skillId] = {
+								Name: userStringDecoder.decode(resName),
+								SkillName: userStringDecoder.decode(skillName, userCharpage),
+								MaxLv: maxLv,
+								SpAmount: toArray(spAmount),
+								bSeperateLv,
+								AttackRange: toArray(attackRange),
+								SkillScale: skillScale,
+								NeedSkillList: {},
+								_NeedSkillList: []
+							};
+							return 1;
+						};
+						ctx.AddSkillRequirement = (skillId, requiredSkillId, requiredLevel) => {
+							skills[skillId]._NeedSkillList.push([requiredSkillId, requiredLevel]);
+							return 1;
+						};
+						ctx.AddJobSkillRequirement = (skillId, jobId, requiredSkillId, requiredLevel) => {
+							if (!skills[skillId].NeedSkillList[jobId]) skills[skillId].NeedSkillList[jobId] = [];
+							skills[skillId].NeedSkillList[jobId].push([requiredSkillId, requiredLevel]);
+							return 1;
+						};
+						ctx.SKID = SkillConst_default;
+						await lua.doString(`
+								if SKID then
+									__SKID_ORIGINAL = SKID
+									SKID = setmetatable({}, {
+										__index = function(t, k)
+											local id = __SKID_ORIGINAL[k]
+											return id ~= nil and id or 0
+										end
+									})
 								end
-							})
-						end
-					`);
-				lua.mountFile("skillinfolist.lub", buffer);
-				await lua.doFile("skillinfolist.lub");
-				lua.doStringSync(`  
-						function main_skillInfoList()  
-							if not SKILL_INFO_LIST then  
-								return false, "Error: SKILL_INFO_LIST is nil or not a table"  
-							end  
-						
-							for skillId, skillData in pairs(SKILL_INFO_LIST) do 
-								local resName = skillData[1] or "" 
-								local skillName = skillData.SkillName or ""  
-								local maxLv = skillData.MaxLv or 1  
-								local spAmount = skillData.SpAmount or {}  
-								local bSeperateLv = skillData.bSeperateLv or false  
-								local attackRange = skillData.AttackRange or {}  
-								local skillScale = skillData.SkillScale or {}  
+							`);
+						try {
+							lua.mountFile("skillinfolist.lub", buffer);
+							await lua.doFile("skillinfolist.lub");
+							lua.doStringSync(`
+									function main_skillInfoList()
+										if not SKILL_INFO_LIST then
+											return false, "Error: SKILL_INFO_LIST is nil or not a table"
+										end
 
-								result, msg = AddSkillInfo(skillId, resName, skillName, maxLv, spAmount, bSeperateLv, attackRange, skillScale)  
-								if not result then  
-									return false, msg  
-								end
-								
-								if skillData._NeedSkillList then  
-									for _, req in ipairs(skillData._NeedSkillList) do  
-										if req[1] and req[2] then  
-											AddSkillRequirement(skillId, req[1], req[2])  
-										end  
-									end  
-								end  
-								
-								if skillData.NeedSkillList then  
-									for jobId, reqList in pairs(skillData.NeedSkillList) do  
-										if reqList then  
-											for _, req in ipairs(reqList) do  
-												if req[1] and req[2] then  
-													AddJobSkillRequirement(skillId, jobId, req[1], req[2])  
-												end  
-											end  
-										end  
-									end  
-								end 
+										for skillId, skillData in pairs(SKILL_INFO_LIST) do
+											local resName = skillData[1] or ""
+											local skillName = skillData.SkillName or ""
+											local maxLv = skillData.MaxLv or 1
+											local spAmount = skillData.SpAmount or {}
+											local bSeperateLv = skillData.bSeperateLv or false
+											local attackRange = skillData.AttackRange or {}
+											local skillScale = skillData.SkillScale or {}
 
-							end  
-							return true, "good"  
-							end
-						main_skillInfoList()  
-					`);
+											result, msg = AddSkillInfo(skillId, resName, skillName, maxLv, spAmount, bSeperateLv, attackRange, skillScale)
+											if not result then
+												return false, msg
+											end
+
+											if skillData._NeedSkillList then
+												for _, req in ipairs(skillData._NeedSkillList) do
+													if req[1] and req[2] then
+														AddSkillRequirement(skillId, req[1], req[2])
+													end
+												end
+											end
+
+											if skillData.NeedSkillList then
+												for jobId, reqList in pairs(skillData.NeedSkillList) do
+													if reqList then
+														for _, req in ipairs(reqList) do
+															if req[1] and req[2] then
+																AddJobSkillRequirement(skillId, jobId, req[1], req[2])
+															end
+														end
+													end
+												end
+											end
+										end
+										return true, "good"
+									end
+									main_skillInfoList()
+								`);
+						} finally {
+							lua.unmountFile("skillinfolist.lub");
+						}
+						return skills;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsedSkills) Object.assign(SkillInfo, parsedSkills);
 			} catch (error) {
 				console.error("[loadSkillInfoList] Error: ", error);
 			} finally {
-				lua.unmountFile("skillinfolist.lub");
 				onEnd();
 			}
 		}, onEnd);
 	}
 	function loadSkillTreeView(filename, callback, onEnd) {
-		Client.loadFile(DB.LUA_PATH + "skillinfoz/jobinheritlist.lub", async function(file) {
-			try {
-				console.log(`Loading file "${DB.LUA_PATH}skillinfoz/jobinheritlist.lub"...`);
-				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				lua.mountFile("jobinheritlist.lub", buffer);
-				await lua.doFile("jobinheritlist.lub");
-				loadSkillTreeViewData(filename, callback, onEnd);
-			} catch (error) {
-				console.error("[loadSkillTreeView - jobinheritlist] Error: ", error);
-				onEnd();
-			}
+		const inheritFilename = DB.LUA_PATH + "skillinfoz/jobinheritlist.lub";
+		Client.loadFile(inheritFilename, function(inheritFile) {
+			const inheritBuffer = inheritFile instanceof ArrayBuffer ? new Uint8Array(inheritFile) : inheritFile;
+			loadSkillTreeViewData(filename, inheritFilename, inheritBuffer, callback, onEnd);
 		}, onEnd);
 	}
-	function loadSkillTreeViewData(filename, callback, onEnd) {
+	function loadSkillTreeViewData(filename, inheritFilename, inheritBuffer, callback, onEnd) {
 		resetSkillTree(SkillTreeView);
-		const fileJobs = /* @__PURE__ */ new Set();
 		Client.loadFile(filename, async function(file) {
 			try {
-				console.log("Loading file \"" + filename + "\"...");
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				const ctx = lua.ctx;
-				const jobIdWithJT = { ...JobConst_default };
-				for (const [key, value] of Object.entries(JobConst_default)) jobIdWithJT[`JT_${key}`] = value;
-				ctx.JOBID = jobIdWithJT;
-				ctx.AddSkillTreeView = function(jobId, beforeJob) {
-					let list = 1;
-					if (jobId === JobConst_default.NOVICE) list = 1;
-					else if (jobId < JobConst_default.KNIGHT || jobId === JobConst_default.TAEKWON || jobId >= JobConst_default.SUPERNOVICE && jobId <= JobConst_default.NINJA || jobId == JobConst_default.DO_SUMMONER || jobId == JobConst_default.DRUID) list = 1;
-					else if (jobId < JobConst_default.NOVICE_H || jobId == JobConst_default.STAR || jobId == JobConst_default.LINKER || jobId >= JobConst_default.KAGEROU && jobId <= JobConst_default.REBELLION || jobId == JobConst_default.SUPERNOVICE2 || jobId == JobConst_default.SPIRIT_HANDLER || jobId == JobConst_default.KARNOS) list = 2;
-					else if (jobId <= JobConst_default.THIEF_H && jobId >= JobConst_default.NOVICE_H || jobId >= JobConst_default.NOVICE_B && jobId <= JobConst_default.THIEF_B || jobId == JobConst_default.DO_SUMMONER_B || jobId == JobConst_default.NINJA_B || jobId == JobConst_default.TAEKWON_B || jobId == JobConst_default.GUNSLINGER_B) list = 1;
-					else if (jobId < JobConst_default.RUNE_KNIGHT || jobId >= JobConst_default.KNIGHT_B && jobId <= JobConst_default.DANCER_B || jobId >= JobConst_default.KAGEROU_B && jobId <= JobConst_default.REBELLION_B) list = 2;
-					else if (jobId < JobConst_default.DRAGON_KNIGHT || jobId == JobConst_default.STAR_EMPEROR || jobId == JobConst_default.SOUL_REAPER || jobId >= JobConst_default.RUNE_KNIGHT_B && jobId <= JobConst_default.SHADOW_CHASER_B || jobId === JobConst_default.EMPEROR_B || jobId === JobConst_default.REAPER_B || jobId == JobConst_default.ALITEA) list = 3;
-					else if (jobId <= JobConst_default.TROUVERE || jobId >= JobConst_default.SKY_EMPEROR && jobId <= JobConst_default.HYPER_NOVICE) list = 4;
-					else {
-						list = 1;
-						console.error(`[loadSkillTreeViewData] Failed to find inherith list job: (${jobId})`);
-					}
-					const entry = {
-						list,
-						beforeJob
-					};
-					fileJobs.add(jobId);
-					SkillTreeView[jobId] = entry;
-					return 1;
-				};
-				ctx.AddSkillToJob = function(jobId, pos, skillId) {
-					if (SkillTreeView[jobId]) SkillTreeView[jobId][skillId] = Number(pos);
-					return 1;
-				};
-				lua.doStringSync(`
-						JobSkillTab = {}
-					
-						function JobSkillTab.ChangeSkillTabName(in_job, in_1sttab, in_2ndtab, in_3rdtab, in_4thtab)
-							local tbl = {
-								job = in_job,
-								TabName1st = in_1sttab,
-								TabName2nd = in_2ndtab,
-								TabName3rd = in_3rdtab,
-								TabName4th = in_4thtab
+				if (!buffer || !(buffer.byteLength > 0)) return;
+				const { data: parsedTree, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "skillTreeView",
+					sourceKey: [inheritFilename, filename],
+					buffers: [inheritBuffer, buffer],
+					charpage: "default",
+					parserVersion: SKILL_TREE_PARSER_VERSION,
+					parse: async () => {
+						console.log(`Loading file "${inheritFilename}"...`);
+						console.log("Loading file \"" + filename + "\"...");
+						const jobs = {};
+						const fileJobs = [];
+						const ctx = lua.ctx;
+						const jobIdWithJT = { ...JobConst_default };
+						for (const [key, value] of Object.entries(JobConst_default)) jobIdWithJT[`JT_${key}`] = value;
+						ctx.JOBID = jobIdWithJT;
+						ctx.AddSkillTreeView = function(jobId, beforeJob) {
+							let list = 1;
+							if (jobId === JobConst_default.NOVICE) list = 1;
+							else if (jobId < JobConst_default.KNIGHT || jobId === JobConst_default.TAEKWON || jobId >= JobConst_default.SUPERNOVICE && jobId <= JobConst_default.NINJA || jobId == JobConst_default.DO_SUMMONER || jobId == JobConst_default.DRUID) list = 1;
+							else if (jobId < JobConst_default.NOVICE_H || jobId == JobConst_default.STAR || jobId == JobConst_default.LINKER || jobId >= JobConst_default.KAGEROU && jobId <= JobConst_default.REBELLION || jobId == JobConst_default.SUPERNOVICE2 || jobId == JobConst_default.SPIRIT_HANDLER || jobId == JobConst_default.KARNOS) list = 2;
+							else if (jobId <= JobConst_default.THIEF_H && jobId >= JobConst_default.NOVICE_H || jobId >= JobConst_default.NOVICE_B && jobId <= JobConst_default.THIEF_B || jobId == JobConst_default.DO_SUMMONER_B || jobId == JobConst_default.NINJA_B || jobId == JobConst_default.TAEKWON_B || jobId == JobConst_default.GUNSLINGER_B) list = 1;
+							else if (jobId < JobConst_default.RUNE_KNIGHT || jobId >= JobConst_default.KNIGHT_B && jobId <= JobConst_default.DANCER_B || jobId >= JobConst_default.KAGEROU_B && jobId <= JobConst_default.REBELLION_B) list = 2;
+							else if (jobId < JobConst_default.DRAGON_KNIGHT || jobId == JobConst_default.STAR_EMPEROR || jobId == JobConst_default.SOUL_REAPER || jobId >= JobConst_default.RUNE_KNIGHT_B && jobId <= JobConst_default.SHADOW_CHASER_B || jobId === JobConst_default.EMPEROR_B || jobId === JobConst_default.REAPER_B || jobId == JobConst_default.ALITEA) list = 3;
+							else if (jobId <= JobConst_default.TROUVERE || jobId >= JobConst_default.SKY_EMPEROR && jobId <= JobConst_default.HYPER_NOVICE) list = 4;
+							else {
+								list = 1;
+								console.error(`[loadSkillTreeViewData] Failed to find inherith list job: (${jobId})`);
 							}
-							JobSkillTab[#JobSkillTab + 1] = tbl
-							return true
-						end
-					`);
-				ctx.SKID = SkillConst_default;
-				await lua.doString(`
-						if SKID then
-							__SKID_ORIGINAL = SKID 
+							fileJobs.push(jobId);
+							jobs[jobId] = {
+								list,
+								beforeJob
+							};
+							return 1;
+						};
+						ctx.AddSkillToJob = function(jobId, pos, skillId) {
+							if (jobs[jobId]) jobs[jobId][skillId] = Number(pos);
+							return 1;
+						};
+						try {
+							lua.mountFile("jobinheritlist.lub", inheritBuffer);
+							await lua.doFile("jobinheritlist.lub");
+							lua.doStringSync(`
+									JobSkillTab = {}
 
-							SKID = setmetatable({}, {
-								__index = function(t, k)
-								local id = __SKID_ORIGINAL[k]
-								return id ~= nil and id or 0 
-								end
-							})
-						end
-					`);
-				lua.mountFile("skilltreeview.lub", buffer);
-				await lua.doFile("skilltreeview.lub");
-				lua.doStringSync(`    
-						function main_skillTreeView()    
-							if not SKILL_TREEVIEW_FOR_JOB then    
-								return false, "Error: SKILL_TREEVIEW_FOR_JOB is nil or not a table"    
-							end    
-					
-							for jobId, skillData in pairs(SKILL_TREEVIEW_FOR_JOB) do      
-								local beforeJob = JOB_INHERIT_LIST[jobId] or nil  
-								result, msg = AddSkillTreeView(jobId, beforeJob)      
-								if not result then      
-									return false, msg      
-								end   
-								
-								for pos, skillId in pairs(skillData) do    
-									result, msg = AddSkillToJob(jobId, pos, skillId)    
-									if not result then    
-										return false, msg    
-									end    
-								end  
-							end    
-							return true, "good"    
-						end    
-						
-						main_skillTreeView()    
-					`);
-				keepBuiltInSkills(SkillTreeView, fileJobs);
+									function JobSkillTab.ChangeSkillTabName(in_job, in_1sttab, in_2ndtab, in_3rdtab, in_4thtab)
+										local tbl = {
+											job = in_job,
+											TabName1st = in_1sttab,
+											TabName2nd = in_2ndtab,
+											TabName3rd = in_3rdtab,
+											TabName4th = in_4thtab
+										}
+										JobSkillTab[#JobSkillTab + 1] = tbl
+										return true
+									end
+								`);
+							ctx.SKID = SkillConst_default;
+							await lua.doString(`
+									if SKID then
+										__SKID_ORIGINAL = SKID
+										SKID = setmetatable({}, {
+											__index = function(t, k)
+												local id = __SKID_ORIGINAL[k]
+												return id ~= nil and id or 0
+											end
+										})
+									end
+								`);
+							lua.mountFile("skilltreeview.lub", buffer);
+							await lua.doFile("skilltreeview.lub");
+							lua.doStringSync(`
+									function main_skillTreeView()
+										if not SKILL_TREEVIEW_FOR_JOB then
+											return false, "Error: SKILL_TREEVIEW_FOR_JOB is nil or not a table"
+										end
+
+										for jobId, skillData in pairs(SKILL_TREEVIEW_FOR_JOB) do
+											local beforeJob = JOB_INHERIT_LIST[jobId] or nil
+											result, msg = AddSkillTreeView(jobId, beforeJob)
+											if not result then
+												return false, msg
+											end
+
+											for pos, skillId in pairs(skillData) do
+												result, msg = AddSkillToJob(jobId, pos, skillId)
+												if not result then
+													return false, msg
+												end
+											end
+										end
+										return true, "good"
+									end
+									main_skillTreeView()
+								`);
+						} finally {
+							lua.unmountFile("skilltreeview.lub");
+							lua.unmountFile("jobinheritlist.lub");
+						}
+						return {
+							jobs,
+							fileJobs
+						};
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (parsedTree) {
+					Object.assign(SkillTreeView, parsedTree.jobs);
+					keepBuiltInSkills(SkillTreeView, new Set(parsedTree.fileJobs));
+				}
 			} catch (error) {
 				console.error("[loadSkillTreeView] Error: ", error);
 			} finally {
-				lua.unmountFile("skilltreeview.lub");
-				lua.unmountFile("jobinheritlist.lub");
 				onEnd();
 			}
 		}, onEnd);
@@ -420123,15 +420485,19 @@ function createSkillLoaders(DB, getUserCharpage) {
 		loadSkillTreeView
 	};
 }
+var SKILL_INFO_PARSER_VERSION, SKILL_TREE_PARSER_VERSION;
 var init_SkillLoaders = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_JobConst();
 	init_SkillConst();
 	init_SkillInfo();
 	init_SkillTreeView();
 	init_SkillTreeMerge();
 	init_Client();
+	SKILL_INFO_PARSER_VERSION = 1;
+	SKILL_TREE_PARSER_VERSION = 1;
 }));
 // src/DB/Status/StatusEffectTable.js
 var StatusEffectTable_default;
@@ -420414,22 +420780,41 @@ function loadExternalSettings(filenames, callback, onEnd) {
 		}
 		const filename = candidates[index];
 		Client.loadFile(filename, async function(file) {
-			console.log("Loading file \"" + filename + "\"...");
 			let success = false;
-			let mounted = false;
 			try {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-				lua.mountFile(filename, buffer);
-				mounted = true;
-				await lua.doFile(filename);
-				const parsed = ExternalSettings.extractFromLua(lua);
-				success = !!parsed;
-				if (success) console.log("[ExternalSettings] Loaded MaxLevelTable:", _maxLevelTable);
-				if (typeof callback === "function") callback(parsed);
+				if (buffer && buffer.byteLength > 0) {
+					const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua,
+						tableId: "externalSettings",
+						sourceKey: filename,
+						buffers: [buffer],
+						charpage: "default",
+						parserVersion: EXTERNAL_SETTINGS_PARSER_VERSION,
+						shouldCache: (data) => !!data,
+						parse: async () => {
+							console.log("Loading file \"" + filename + "\"...");
+							let mounted = false;
+							try {
+								lua.mountFile(filename, buffer);
+								mounted = true;
+								await lua.doFile(filename);
+								return ExternalSettings.extractFromLua(lua);
+							} finally {
+								if (mounted) lua.unmountFile(filename);
+							}
+						}
+					});
+					if (fromCache) {
+						console.log("Loaded \"" + filename + "\" from parsed cache.");
+						if (parsed) ExternalSettings.apply(parsed);
+					}
+					success = !!parsed;
+					if (success) console.log("[ExternalSettings] Loaded MaxLevelTable:", _maxLevelTable);
+					if (typeof callback === "function") callback(parsed);
+				}
 			} catch (error) {
 				console.error("[ExternalSettings] Error loading \"" + filename + "\":", error);
-			} finally {
-				if (mounted) lua.unmountFile(filename);
 			}
 			if (success) {
 				if (typeof onEnd === "function") onEnd(true);
@@ -420438,11 +420823,13 @@ function loadExternalSettings(filenames, callback, onEnd) {
 	}
 	tryNext(0);
 }
-var DEFAULT_MAX_LEVEL, DEFAULT_LEVEL99_AURA, DEFAULT_MAX_LEVEL_AURA, DEFAULT_MAKEABLE_RACE, _maxLevelTable, _level99AuraTable, _maxLevelAuraTable, _makeableRace, _loaded, ExternalSettings;
+var EXTERNAL_SETTINGS_PARSER_VERSION, DEFAULT_MAX_LEVEL, DEFAULT_LEVEL99_AURA, DEFAULT_MAX_LEVEL_AURA, DEFAULT_MAKEABLE_RACE, _maxLevelTable, _level99AuraTable, _maxLevelAuraTable, _makeableRace, _loaded, ExternalSettings;
 var init_ExternalSettings = __esmMin((() => {
 	init_Client();
 	init_CodepageManager();
+	init_ParsedTableCache();
 	init_LuaRuntime();
+	EXTERNAL_SETTINGS_PARSER_VERSION = 1;
 	DEFAULT_MAX_LEVEL = Object.freeze({
 		BaseLevel: 99,
 		BaseLevel3rd: 200,
@@ -420642,129 +421029,157 @@ function loadStateIconInfo(basePath, callback, onEnd, getUserCharpage) {
 	}
 	async function processLuaData() {
 		try {
-			const ctx = lua.ctx;
-			ctx.mergeSC = (key, value) => {
-				const safeKey = typeof key === "string" ? key : key instanceof Uint8Array ? userStringDecoder$1.decode(key) : key;
-				if (typeof safeKey === "string" && typeof value === "number" && value >= 0 && safeKey.startsWith("EFST_")) {
-					const jsKey = safeKey.replace("EFST_", "");
-					StatusConst_default[jsKey] = value;
-				}
-				if (!StatusConst_default.BLANK) StatusConst_default.BLANK = -1;
-				return 1;
-			};
-			ctx.SetStatusInfo = (id, haveTimeLimit, posTimeLimitStr) => {
-				if (!StatusInfo[id]) StatusInfo[id] = {};
-				StatusInfo[id].haveTimeLimit = haveTimeLimit;
-				StatusInfo[id].posTimeLimitStr = posTimeLimitStr;
-				StatusInfo[id].descript = [];
-				return 1;
-			};
-			ctx.AddStatusDesc = (id, desc, r, g, b) => {
-				if (!StatusInfo[id]) return 0;
-				const text = userStringDecoder$1.decode(desc, resolveUserCharpage());
-				let color = null;
-				if (r >= 0 && g >= 0 && b >= 0) color = `rgb(${r}, ${g}, ${b})`;
-				StatusInfo[id].descript.push([text, color]);
-				return 1;
-			};
-			ctx.SetStatusIcon = (id, iconName, priority) => {
-				const icon = userStringDecoder$1.decode(iconName);
-				if (!StatusInfo[id]) StatusInfo[id] = { descript: [] };
-				StatusInfo[id].icon = icon;
-				if (typeof priority === "number") StatusInfo[id].iconPriority = priority;
-				return 1;
-			};
-			for (let i = 0; i < loadedBuffers.length; i++) {
-				const f = loadedBuffers[i];
-				const buffer = f.data instanceof ArrayBuffer ? new Uint8Array(f.data) : f.data;
-				lua.mountFile(f.name, buffer);
-				await lua.doFile(f.name);
-				if (f.name === "efstids.lub") await lua.doString(`
-							if EFST_IDs then
-								__EFST_IDS_ORIGINAL = EFST_IDs 
+			const userCharpage = resolveUserCharpage();
+			const sourceKeys = loadedBuffers.map((f) => dirPath + f.name);
+			const rawBuffers = loadedBuffers.map((f) => f.data instanceof ArrayBuffer ? new Uint8Array(f.data) : f.data);
+			const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+				lua,
+				tableId: "stateIconInfo",
+				sourceKey: sourceKeys,
+				buffers: rawBuffers,
+				charpage: userCharpage,
+				parserVersion: STATE_ICON_PARSER_VERSION,
+				parse: async () => {
+					const scUpdates = {};
+					const statusUpdates = {};
+					const ctx = lua.ctx;
+					ctx.mergeSC = (key, value) => {
+						const safeKey = typeof key === "string" ? key : key instanceof Uint8Array ? userStringDecoder$1.decode(key) : key;
+						if (typeof safeKey === "string" && typeof value === "number" && value >= 0 && safeKey.startsWith("EFST_")) {
+							const jsKey = safeKey.replace("EFST_", "");
+							scUpdates[jsKey] = value;
+						}
+						return 1;
+					};
+					ctx.SetStatusInfo = (id, haveTimeLimit, posTimeLimitStr) => {
+						if (!statusUpdates[id]) statusUpdates[id] = {};
+						statusUpdates[id].haveTimeLimit = haveTimeLimit;
+						statusUpdates[id].posTimeLimitStr = posTimeLimitStr;
+						statusUpdates[id].descript = [];
+						return 1;
+					};
+					ctx.AddStatusDesc = (id, desc, r, g, b) => {
+						if (!statusUpdates[id]) return 0;
+						const text = userStringDecoder$1.decode(desc, userCharpage);
+						let color = null;
+						if (r >= 0 && g >= 0 && b >= 0) color = `rgb(${r}, ${g}, ${b})`;
+						statusUpdates[id].descript.push([text, color]);
+						return 1;
+					};
+					ctx.SetStatusIcon = (id, iconName, priority) => {
+						const icon = userStringDecoder$1.decode(iconName);
+						if (!statusUpdates[id]) statusUpdates[id] = { descript: [] };
+						statusUpdates[id].icon = icon;
+						if (typeof priority === "number") statusUpdates[id].iconPriority = priority;
+						return 1;
+					};
+					try {
+						for (let i = 0; i < loadedBuffers.length; i++) {
+							const f = loadedBuffers[i];
+							lua.mountFile(f.name, rawBuffers[i]);
+							await lua.doFile(f.name);
+							if (f.name === "efstids.lub") await lua.doString(`
+									if EFST_IDs then
+										__EFST_IDS_ORIGINAL = EFST_IDs
 
-								EFST_IDs = setmetatable({}, {
-									__index = function(t, k)
-										local id = __EFST_IDS_ORIGINAL[k]
-										return id ~= nil and id or -1
+										EFST_IDs = setmetatable({}, {
+											__index = function(t, k)
+												local id = __EFST_IDS_ORIGINAL[k]
+												return id ~= nil and id or -1
+											end
+										})
 									end
-								})
-							end
-						`);
-			}
-			lua.doStringSync(`
-					function extract_status_info()
-						-- Sync StatusConst (SC) with the full list of EFST_IDs from the original table
-						if type(__EFST_IDS_ORIGINAL) == "table" then
-							for k, v in pairs(__EFST_IDS_ORIGINAL) do
-								if type(k) == "string" and type(v) == "number" then
-									mergeSC(k, v)
-								end
-							end
-							
-							local mt = getmetatable(__EFST_IDS_ORIGINAL)
-							if mt and type(mt.__index) == "table" then
-								for k, v in pairs(mt.__index) do
-									if type(k) == "string" and type(v) == "number" then
-										mergeSC(k, v)
-									end
-								end
-							end
-						end
-
-						-- Process Basic Info & Descriptions
-						if StateIconList ~= nil then
-							for id, info in pairs(StateIconList) do
-								SetStatusInfo(id, info.haveTimeLimit, info.posTimeLimitStr)
-
-								if info.descript ~= nil then
-									for _, descLine in ipairs(info.descript) do
-										local text = descLine[1]
-										local colorData = descLine[2]
-										local r, g, b = -1, -1, -1
-
-										if type(colorData) == "table" and #colorData >= 3 then
-											r = colorData[1]
-											g = colorData[2]
-											b = colorData[3]
+								`);
+						}
+						lua.doStringSync(`
+							function extract_status_info()
+								if type(__EFST_IDS_ORIGINAL) == "table" then
+									for k, v in pairs(__EFST_IDS_ORIGINAL) do
+										if type(k) == "string" and type(v) == "number" then
+											mergeSC(k, v)
 										end
+									end
 
-										AddStatusDesc(id, text, r, g, b)
+									local mt = getmetatable(__EFST_IDS_ORIGINAL)
+									if mt and type(mt.__index) == "table" then
+										for k, v in pairs(mt.__index) do
+											if type(k) == "string" and type(v) == "number" then
+												mergeSC(k, v)
+											end
+										end
+									end
+								end
+
+								if StateIconList ~= nil then
+									for id, info in pairs(StateIconList) do
+										SetStatusInfo(id, info.haveTimeLimit, info.posTimeLimitStr)
+
+										if info.descript ~= nil then
+											for _, descLine in ipairs(info.descript) do
+												local text = descLine[1]
+												local colorData = descLine[2]
+												local r, g, b = -1, -1, -1
+
+												if type(colorData) == "table" and #colorData >= 3 then
+													r = colorData[1]
+													g = colorData[2]
+													b = colorData[3]
+												end
+
+												AddStatusDesc(id, text, r, g, b)
+											end
+										end
+									end
+								end
+
+								if StateIconImgList ~= nil then
+									for priorityId, list in pairs(StateIconImgList) do
+										if type(list) == "table" then
+											for id, iconName in pairs(list) do
+												SetStatusIcon(id, iconName, priorityId)
+											end
+										end
 									end
 								end
 							end
-						end
 
-						-- Process Icons 
-						if StateIconImgList ~= nil then
-							for priorityId, list in pairs(StateIconImgList) do 
-								if type(list) == "table" then
-									for id, iconName in pairs(list) do
-										SetStatusIcon(id, iconName, priorityId)
-									end
-								end
-							end
-						end
-					end
-
-					extract_status_info()
-				`);
+							extract_status_info()
+						`);
+					} finally {
+						loadedBuffers.forEach((f) => lua.unmountFile(f.name));
+					}
+					return {
+						scUpdates,
+						statusUpdates
+					};
+				}
+			});
+			if (fromCache) console.log("Loaded \"" + dirPath + "stateiconinfo.lub\" from parsed cache.");
+			if (parsed) {
+				Object.assign(StatusConst_default, parsed.scUpdates);
+				if (!StatusConst_default.BLANK) StatusConst_default.BLANK = -1;
+				for (const [id, info] of Object.entries(parsed.statusUpdates)) StatusInfo[id] = {
+					...StatusInfo[id] || {},
+					...info
+				};
+			}
 		} catch (e) {
 			console.error("[loadStateIconInfo] Lua Error:", e);
 		} finally {
-			loadedBuffers.forEach((f) => lua.unmountFile(f.name));
 			if (onEnd) onEnd();
 		}
 	}
 	loadNext(0);
 }
-var userStringDecoder$1;
+var STATE_ICON_PARSER_VERSION, userStringDecoder$1;
 var init_StatusInfoLoader = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_StatusConst();
 	init_StatusInfo();
 	init_Client();
+	STATE_ICON_PARSER_VERSION = 1;
 	userStringDecoder$1 = CodepageManager;
 }));
 // src/Vendors/xmlparse.js
@@ -424877,21 +425292,46 @@ var init_bson = __esmMin((() => {
 function createTableLoaders(getUserCharpage) {
 	const resolveUserCharpage = typeof getUserCharpage === "function" ? getUserCharpage : () => getUserCharpage;
 	function loadTable(filename, separator, size, callback, onEnd, useCharPage = false) {
-		Client.loadFile(filename, function(buffer) {
-			console.log("Loading file \"" + filename + "\"...");
-			let data = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
-			data = CodepageManager.decode(data, useCharPage ? resolveUserCharpage() : null);
-			const elements = ("\n" + data).replace(/\n(\/\/[^\n]+)/g, "").split(separator);
-			const count = elements.length;
-			const args = new Array(size + 1);
-			for (let i = 0; i < count; i++) {
-				if (i % size === 0) {
-					if (i) callback.apply(null, args);
-					args[i % size] = i;
+		Client.loadFile(filename, async function(buffer) {
+			try {
+				const rawBytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : buffer;
+				if (!rawBytes || !(rawBytes.byteLength > 0)) {
+					onEnd();
+					return;
 				}
-				args[i % size + 1] = elements[i].replace(/^\s+|\s+$/g, "");
+				const charpage = useCharPage ? resolveUserCharpage() : "default";
+				const { data: rows, fromCache } = await ParsedTableCache.getOrParse({
+					tableId: "txtTable",
+					sourceKey: `${filename}|sep=${separator}|size=${size}`,
+					buffers: [rawBytes],
+					charpage,
+					parserVersion: TXT_TABLE_PARSER_VERSION,
+					parse: () => {
+						console.log("Loading file \"" + filename + "\"...");
+						const elements = ("\n" + CodepageManager.decode(rawBytes, useCharPage ? charpage : null)).replace(/\n(\/\/[^\n]+)/g, "").split(separator);
+						const count = elements.length;
+						const parsedRows = [];
+						let args = new Array(size + 1);
+						for (let i = 0; i < count; i++) {
+							if (i % size === 0) {
+								if (i) {
+									parsedRows.push(args);
+									args = new Array(size + 1);
+								}
+								args[i % size] = i;
+							}
+							args[i % size + 1] = elements[i].replace(/^\s+|\s+$/g, "");
+						}
+						return parsedRows;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+				if (Array.isArray(rows)) for (let r = 0; r < rows.length; ++r) callback.apply(null, rows[r]);
+			} catch (err) {
+				console.error("[loadTable] Error loading \"" + filename + "\":", err);
+			} finally {
+				onEnd();
 			}
-			onEnd();
 		}, onEnd);
 	}
 	/**
@@ -425002,11 +425442,14 @@ function createTableLoaders(getUserCharpage) {
 		loadBSONFile
 	};
 }
+var TXT_TABLE_PARSER_VERSION;
 var init_TableLoader = __esmMin((() => {
 	init_Client();
 	init_CodepageManager();
+	init_ParsedTableCache();
 	init_xmlparse();
 	init_bson();
+	TXT_TABLE_PARSER_VERSION = 1;
 }));
 // src/DB/Loaders/ClientFont.js
 function loadFontFromClient(fontPath) {
@@ -425136,71 +425579,89 @@ function createLuaTableLoaders(getUserCharpage, grfCharpage) {
 			if (onEnd) onEnd(success);
 		}
 		try {
-			console.log("Loading file \"" + id_filename + "\"...");
-			Client.loadFile(id_filename, async function(file) {
+			Client.loadFile(id_filename, function(idFile) {
 				if (finished) return;
-				try {
-					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-					instance.mountFile(id_filename, buffer);
-					idMounted = true;
-					await instance.doFile(id_filename);
-					loadValueTable();
-				} catch (hException) {
-					console.error(`(${id_filename}) error: `, hException);
-					finish(false);
-				}
-			}, () => finish(false));
-			function loadValueTable() {
-				console.log("Loading file \"" + value_table_filename + "\"...");
-				Client.loadFile(value_table_filename, async function(file) {
+				const idBuffer = idFile instanceof ArrayBuffer ? new Uint8Array(idFile) : idFile;
+				Client.loadFile(value_table_filename, async function(valFile) {
 					if (finished) return;
 					try {
-						const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-						instance.mountFile(value_table_filename, buffer);
-						valueMounted = true;
-						await instance.doFile(value_table_filename);
-						parseTable();
+						const valBuffer = valFile instanceof ArrayBuffer ? new Uint8Array(valFile) : valFile;
+						const charpage = useCharPage ? resolveUserCharpage() : grfCharpage;
+						const runLuaParse = async () => {
+							console.log("Loading file \"" + id_filename + "\"...");
+							console.log("Loading file \"" + value_table_filename + "\"...");
+							try {
+								instance.mountFile(id_filename, idBuffer);
+								idMounted = true;
+								await instance.doFile(id_filename);
+								instance.mountFile(value_table_filename, valBuffer);
+								valueMounted = true;
+								await instance.doFile(value_table_filename);
+								const table = {};
+								const ctx = instance.ctx;
+								ctx.addKeyAndValueToTable = (key, value) => {
+									table[key] = userStringDecoder.decode(value, charpage);
+									return 1;
+								};
+								ctx.addKeyAndMoreValuesToTable = (key, value) => {
+									if (!table[key]) table[key] = "";
+									table[key] += userStringDecoder.decode(value, charpage) + "\n";
+									return 1;
+								};
+								instance.doStringSync(`
+											function main_table()
+												for key, value in pairs(${table_name}) do
+													if type(value) == "table" then
+														for k, v in pairs(value) do
+															result, msg = addKeyAndMoreValuesToTable(key, v)
+														end
+													else
+														result, msg = addKeyAndValueToTable(key, value)
+													end
+													if not result then
+														return false, msg
+													end
+												end
+												return true, "good"
+											end
+											main_table()
+										`);
+								if (typeof contextFunc === "function") contextFunc();
+								return table;
+							} finally {
+								if (valueMounted) {
+									instance.unmountFile(value_table_filename);
+									valueMounted = false;
+								}
+								if (idMounted) {
+									instance.unmountFile(id_filename);
+									idMounted = false;
+								}
+							}
+						};
+						let table;
+						if (typeof contextFunc === "function") table = await runLuaParse();
+						else {
+							const { data, fromCache } = await ParsedTableCache.getOrParseLua({
+								lua: instance,
+								tableId: "luaTable:" + table_name,
+								sourceKey: [id_filename, value_table_filename],
+								buffers: [idBuffer, valBuffer],
+								charpage,
+								parserVersion: LUA_TABLE_PARSER_VERSION,
+								parse: runLuaParse
+							});
+							if (fromCache) console.log("Loaded \"" + value_table_filename + "\" from parsed cache.");
+							table = data;
+						}
+						callback.call(null, table);
+						finish(true);
 					} catch (hException) {
 						console.error(`(${value_table_filename}) error: `, hException);
 						finish(false);
 					}
 				}, () => finish(false));
-			}
-			function parseTable() {
-				const table = {};
-				const ctx = instance.ctx;
-				const charpage = useCharPage ? resolveUserCharpage() : grfCharpage;
-				ctx.addKeyAndValueToTable = (key, value) => {
-					table[key] = userStringDecoder.decode(value, charpage);
-					return 1;
-				};
-				ctx.addKeyAndMoreValuesToTable = (key, value) => {
-					if (!table[key]) table[key] = "";
-					table[key] += userStringDecoder.decode(value, charpage) + "\n";
-					return 1;
-				};
-				instance.doStringSync(`
-							function main_table()
-								for key, value in pairs(${table_name}) do
-									if type(value) == "table" then
-										for k, v in pairs(value) do
-											result, msg = addKeyAndMoreValuesToTable(key, v)
-										end
-									else
-										result, msg = addKeyAndValueToTable(key, value)
-									end
-									if not result then
-										return false, msg
-									end
-								end
-								return true, "good"
-							end
-							main_table()
-						`);
-				if (typeof contextFunc === "function") contextFunc();
-				callback.call(null, table);
-				finish(true);
-			}
+			}, () => finish(false));
 		} catch (e) {
 			console.error("error: ", e);
 			finish(false);
@@ -425227,66 +425688,83 @@ function createLuaTableLoaders(getUserCharpage, grfCharpage) {
 				let called = false;
 				try {
 					const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-					instance.mountFile(file_path, buffer);
-					mounted = true;
-					await instance.doFile(file_path);
-					const ctx = instance.ctx;
-					let result = null;
-					ctx.extractValue = (value) => {
-						result = JSON.parse(userStringDecoder.decode(value));
-					};
-					instance.doStringSync(String.raw`
-								local function escape_str(str)
-									return str:gsub("\\", "\\\\"):gsub("\"", "\\\"")
-								end
-
-								local function to_json(value)
-									if type(value) == "boolean" then
-										return tostring(value)
-									elseif type(value) == "number" then
-										return value
-									elseif type(value) == "string" then
-										return "\"" .. escape_str(value) .. "\""
-									elseif type(value) == "table" then
-										-- pairs() visits keys in no set order, so count them rather than
-										-- expect 1, 2, 3...: an array is keys 1..n with none missing
-										local is_array = true
-										local count, highest = 0, 0
-										for k, _ in pairs(value) do
-											if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
-												is_array = false
-												break
+					const { data: result, fromCache } = await ParsedTableCache.getOrParseLua({
+						lua: instance,
+						tableId: "luaValue:" + variable_name,
+						sourceKey: file_path,
+						buffers: [buffer],
+						charpage: "default",
+						parserVersion: LUA_VALUE_PARSER_VERSION,
+						parse: async () => {
+							let extracted = null;
+							try {
+								instance.mountFile(file_path, buffer);
+								mounted = true;
+								await instance.doFile(file_path);
+								const ctx = instance.ctx;
+								ctx.extractValue = (value) => {
+									extracted = JSON.parse(userStringDecoder.decode(value));
+								};
+								instance.doStringSync(String.raw`
+											local function escape_str(str)
+												return str:gsub("\\", "\\\\"):gsub("\"", "\\\"")
 											end
-											count = count + 1
-											highest = math.max(highest, k)
-										end
-										is_array = is_array and count == highest
 
-										local result = {}
-										if is_array then
-											for _, v in ipairs(value) do
-												table.insert(result, to_json(v))
-											end
-											return "[" .. table.concat(result, ",") .. "]"
-										else
-											for k, v in pairs(value) do
-												if type(k) == "string" then
-													table.insert(result, "\"" .. escape_str(k) .. "\":" .. to_json(v))
-												elseif type(k) == "number" then
-													table.insert(result, "\"" .. tostring(k) .. "\":" .. to_json(v))
+											local function to_json(value)
+												if type(value) == "boolean" then
+													return tostring(value)
+												elseif type(value) == "number" then
+													return value
+												elseif type(value) == "string" then
+													return "\"" .. escape_str(value) .. "\""
+												elseif type(value) == "table" then
+													-- pairs() visits keys in no set order, so count them rather than
+													-- expect 1, 2, 3...: an array is keys 1..n with none missing
+													local is_array = true
+													local count, highest = 0, 0
+													for k, _ in pairs(value) do
+														if type(k) ~= "number" or k < 1 or k % 1 ~= 0 then
+															is_array = false
+															break
+														end
+														count = count + 1
+														highest = math.max(highest, k)
+													end
+													is_array = is_array and count == highest
+
+													local result = {}
+													if is_array then
+														for _, v in ipairs(value) do
+															table.insert(result, to_json(v))
+														end
+														return "[" .. table.concat(result, ",") .. "]"
+													else
+														for k, v in pairs(value) do
+															if type(k) == "string" then
+																table.insert(result, "\"" .. escape_str(k) .. "\":" .. to_json(v))
+															elseif type(k) == "number" then
+																table.insert(result, "\"" .. tostring(k) .. "\":" .. to_json(v))
+															end
+														end
+														return "{" .. table.concat(result, ",") .. "}"
+													end
+												else
+													return "null"
 												end
 											end
-											return "{" .. table.concat(result, ",") .. "}"
-										end
-									else
-										return "null"
-									end
-								end
-							` + `
-								extractValue(to_json(${variable_name}))
-							`);
-					instance.unmountFile(file_path);
-					mounted = false;
+										` + `
+											extractValue(to_json(${variable_name}))
+										`);
+							} finally {
+								if (mounted) {
+									instance.unmountFile(file_path);
+									mounted = false;
+								}
+							}
+							return extracted;
+						}
+					});
+					if (fromCache) console.log("Loaded \"" + file_path + "\" from parsed cache.");
 					called = true;
 					callback.call(null, result);
 				} catch (hException) {
@@ -425318,10 +425796,14 @@ function createLuaTableLoaders(getUserCharpage, grfCharpage) {
 		loadLuaValue
 	};
 }
+var LUA_TABLE_PARSER_VERSION, LUA_VALUE_PARSER_VERSION;
 var init_LuaTableLoader = __esmMin((() => {
 	init_Client();
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
+	LUA_TABLE_PARSER_VERSION = 1;
+	LUA_VALUE_PARSER_VERSION = 1;
 }));
 // src/DB/System/OwnerNameResolver.js
 function createOwnerNameResolver(DB) {
@@ -425807,57 +426289,91 @@ function setPetTalkTable(table) {
 function loadPetInfo(filename, callback, onEnd) {
 	Client.loadFile(filename, async function(file) {
 		try {
-			console.log("Loading file \"" + filename + "\"...");
 			const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-			lua.mountFile(filename, buffer);
-			await lua.doFile(filename);
-			const readLuaTable = (tableName) => {
-				const result = {};
-				const ctx = lua.ctx;
-				ctx.__push_kv = (k, v) => {
-					const key = k instanceof Uint8Array ? userStringDecoder.decode(k) : k;
-					const val = v instanceof Uint8Array ? userStringDecoder.decode(v) : v;
-					result[key] = val;
-					return 1;
-				};
-				lua.doStringSync(`
-							for k, v in pairs(${tableName}) do
-								__push_kv(k, v)
-							end
-						`);
-				return result;
-			};
-			const eggMap = readLuaTable("PetEggItemID_PetJobID");
-			const petNames = readLuaTable("PetNameTable");
-			const petStrings = readLuaTable("PetStringTable");
-			const petIllusts = readLuaTable("PetIllustNameTable_Eng");
-			const petAccIDs = readLuaTable("PetAccIDs");
-			const petAccNames = readLuaTable("PetAccActNameTable");
-			PetDBTable = {};
-			for (const eggId in eggMap) {
-				const jobId = Number(eggMap[eggId]);
-				const petName = petNames[jobId] || null;
-				const accKey = petName ? `ACC_${petName.toUpperCase()}` : null;
-				const accId = accKey ? petAccIDs[accKey] || null : null;
-				PetDBTable[jobId] = {
-					PetJobID: jobId,
-					PetEggID: Number(eggId),
-					PetName: petName,
-					PetString: petStrings[jobId] || null,
-					PetIllust: petIllusts[jobId] || null,
-					PetAcc_ID: accId,
-					PetAcc_Name: accId ? petAccNames[accId] || null : null
-				};
-			}
-			EggIDToJobID = {};
-			for (const jobID in PetDBTable) {
-				const pet = PetDBTable[jobID];
-				EggIDToJobID[pet.PetEggID] = Number(jobID);
+			if (!buffer || !(buffer.byteLength > 0)) return;
+			const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+				lua,
+				tableId: "petInfo",
+				sourceKey: filename,
+				buffers: [buffer],
+				charpage: "default",
+				parserVersion: PET_INFO_PARSER_VERSION,
+				parse: async () => {
+					console.log("Loading file \"" + filename + "\"...");
+					let npcIdentityMounted = false;
+					const npcIdentityPath = filename.replace(/[^/\\]+$/, "npcidentity.lub");
+					try {
+						if (lua.doStringSync("return type(jobtbl) ~= \"table\"")) {
+							const npcBuf = await ParsedTableCache.loadLuaDependencyBytes(npcIdentityPath);
+							if (npcBuf) {
+								lua.mountFile(npcIdentityPath, npcBuf);
+								npcIdentityMounted = true;
+								await lua.doFile(npcIdentityPath);
+							}
+						}
+						lua.mountFile(filename, buffer);
+						await lua.doFile(filename);
+						const readLuaTable = (tableName) => {
+							const result = {};
+							const ctx = lua.ctx;
+							ctx.__push_kv = (k, v) => {
+								const key = k instanceof Uint8Array ? userStringDecoder.decode(k) : k;
+								const val = v instanceof Uint8Array ? userStringDecoder.decode(v) : v;
+								result[key] = val;
+								return 1;
+							};
+							lua.doStringSync(`
+									for k, v in pairs(${tableName}) do
+										__push_kv(k, v)
+									end
+								`);
+							return result;
+						};
+						const eggMap = readLuaTable("PetEggItemID_PetJobID");
+						const petNames = readLuaTable("PetNameTable");
+						const petStrings = readLuaTable("PetStringTable");
+						const petIllusts = readLuaTable("PetIllustNameTable_Eng");
+						const petAccIDs = readLuaTable("PetAccIDs");
+						const petAccNames = readLuaTable("PetAccActNameTable");
+						const dbTable = {};
+						for (const eggId in eggMap) {
+							const jobId = Number(eggMap[eggId]);
+							const petName = petNames[jobId] || null;
+							const accKey = petName ? `ACC_${petName.toUpperCase()}` : null;
+							const accId = accKey ? petAccIDs[accKey] || null : null;
+							dbTable[jobId] = {
+								PetJobID: jobId,
+								PetEggID: Number(eggId),
+								PetName: petName,
+								PetString: petStrings[jobId] || null,
+								PetIllust: petIllusts[jobId] || null,
+								PetAcc_ID: accId,
+								PetAcc_Name: accId ? petAccNames[accId] || null : null
+							};
+						}
+						const eggToJob = {};
+						for (const jobID in dbTable) {
+							const pet = dbTable[jobID];
+							eggToJob[pet.PetEggID] = Number(jobID);
+						}
+						return {
+							dbTable,
+							eggToJob
+						};
+					} finally {
+						lua.unmountFile(filename);
+						if (npcIdentityMounted) lua.unmountFile(npcIdentityPath);
+					}
+				}
+			});
+			if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+			if (parsed) {
+				PetDBTable = parsed.dbTable;
+				EggIDToJobID = parsed.eggToJob;
 			}
 		} catch (error) {
 			console.error("[loadPetInfo] Error: ", error);
 		} finally {
-			lua.unmountFile(filename);
 			onEnd();
 		}
 	}, onEnd);
@@ -425868,44 +426384,80 @@ function loadPetEvolution(filename, callback, onEnd) {
 	}).then(async (file) => {
 		let wasSuccessful = false;
 		try {
-			console.log("Loading file \"" + filename + "\"...");
 			const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-			lua.mountFile(filename, buffer);
-			const ctx = lua.ctx;
-			ctx.InsertEvolutionRecipeLGU = (baseEggID, targetEggID, matID, amt) => {
-				const baseJobID = EggIDToJobID[baseEggID];
-				if (!baseJobID || !PetDBTable[baseJobID]) {
-					console.warn(`[PetEvolution] Unknown base EggID ${baseEggID}`);
-					return 1;
+			if (!buffer || !(buffer.byteLength > 0)) return;
+			const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
+				lua,
+				tableId: "petEvolution",
+				sourceKey: filename,
+				buffers: [buffer],
+				charpage: "default",
+				parserVersion: PET_EVOLUTION_PARSER_VERSION,
+				parse: async () => {
+					console.log("Loading file \"" + filename + "\"...");
+					const recipes = [];
+					const autoFeeding = [];
+					const ctx = lua.ctx;
+					ctx.InsertEvolutionRecipeLGU = (baseEggID, targetEggID, matID, amt) => {
+						recipes.push([
+							baseEggID,
+							targetEggID,
+							Number(matID),
+							Number(amt)
+						]);
+						return 1;
+					};
+					ctx.InsertPetAutoFeeding = (eggID) => {
+						autoFeeding.push(eggID);
+						return 1;
+					};
+					try {
+						lua.mountFile(filename, buffer);
+						await lua.doFile(filename);
+						lua.doStringSync("main()");
+					} finally {
+						lua.unmountFile(filename);
+					}
+					return {
+						recipes,
+						autoFeeding
+					};
 				}
-				const pet = PetDBTable[baseJobID];
-				if (!pet.Evolution) pet.Evolution = {};
-				if (!pet.Evolution[targetEggID]) pet.Evolution[targetEggID] = [];
-				pet.Evolution[targetEggID].push({
-					MaterialID: Number(matID),
-					Amount: Number(amt)
-				});
-				return 1;
-			};
-			ctx.InsertPetAutoFeeding = (eggID) => {
-				const jobID = EggIDToJobID[eggID];
-				if (!jobID || !PetDBTable[jobID]) {
-					console.warn(`[PetAutoFeeding] Unknown EggID ${eggID}`);
-					return 1;
+			});
+			if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
+			if (parsed) {
+				for (let i = 0; i < parsed.recipes.length; ++i) {
+					const [baseEggID, targetEggID, matID, amt] = parsed.recipes[i];
+					const baseJobID = EggIDToJobID[baseEggID];
+					if (!baseJobID || !PetDBTable[baseJobID]) {
+						console.warn(`[PetEvolution] Unknown base EggID ${baseEggID}`);
+						continue;
+					}
+					const pet = PetDBTable[baseJobID];
+					if (!pet.Evolution) pet.Evolution = {};
+					if (!pet.Evolution[targetEggID]) pet.Evolution[targetEggID] = [];
+					pet.Evolution[targetEggID].push({
+						MaterialID: matID,
+						Amount: amt
+					});
 				}
-				PetDBTable[jobID].AutoFeeding = true;
-				return 1;
-			};
-			await lua.doFile(filename);
-			lua.doStringSync("main()");
+				for (let i = 0; i < parsed.autoFeeding.length; ++i) {
+					const eggID = parsed.autoFeeding[i];
+					const jobID = EggIDToJobID[eggID];
+					if (!jobID || !PetDBTable[jobID]) {
+						console.warn(`[PetAutoFeeding] Unknown EggID ${eggID}`);
+						continue;
+					}
+					PetDBTable[jobID].AutoFeeding = true;
+				}
+			}
 			wasSuccessful = true;
 		} catch (error) {
 			console.error("[loadPetEvolutionFile] Error: ", error);
 		} finally {
-			lua.unmountFile(filename);
 			onEnd(wasSuccessful);
 		}
-	}).catch((error) => {
+	}).catch((_error) => {
 		if (typeof onEnd === "function") onEnd(false);
 	});
 }
@@ -426004,16 +426556,19 @@ function createPetDatabase(DB) {
 		}
 	};
 }
-var userStringDecoder, PetTalkTable, PetDBTable, EggIDToJobID;
+var PET_INFO_PARSER_VERSION, PET_EVOLUTION_PARSER_VERSION, userStringDecoder, PetTalkTable, PetDBTable, EggIDToJobID;
 var init_PetDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
+	init_ParsedTableCache();
 	init_MonsterTable();
 	init_PetEmotionTable();
 	init_PetHungryState();
 	init_PetFriendlyState();
 	init_PetMessageConst();
 	init_Client();
+	PET_INFO_PARSER_VERSION = 1;
+	PET_EVOLUTION_PARSER_VERSION = 1;
 	userStringDecoder = CodepageManager;
 	PetTalkTable = {};
 	PetDBTable = {};

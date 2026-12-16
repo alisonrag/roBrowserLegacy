@@ -252510,7 +252510,7 @@ var init_Guild = __esmMin((() => {
 	})();
 }));
 // src/Core/LuaModuleLoader.js
-var DEFAULT_SEARCH_PATHS, OPTIONAL_RUNTIME_PATTERNS, _bufferCache, _inflight, _failureReasons, _vfsGeneration, _remoteGeneration, _lastClientLoadFile, _vmState, _dependencyTrackers, _config, LUA_BOOTSTRAP_SCRIPT, LuaModuleLoader;
+var DEFAULT_SEARCH_PATHS, OPTIONAL_RUNTIME_PATTERNS, _bufferCache, _inflight, _failureReasons, _vfsGeneration, _remoteGeneration, _lastClientLoadFile, _vmState, _dependencyTrackers, _vmProvenance, _requireStacks, BUILTIN_LUA_MODULES, _config, LUA_BOOTSTRAP_SCRIPT, LuaModuleLoader;
 var init_LuaModuleLoader = __esmMin((() => {
 	init_Client();
 	init_Configs();
@@ -252541,6 +252541,21 @@ var init_LuaModuleLoader = __esmMin((() => {
 	_lastClientLoadFile = Client.loadFile;
 	_vmState = /* @__PURE__ */ new WeakMap();
 	_dependencyTrackers = /* @__PURE__ */ new WeakMap();
+	_vmProvenance = /* @__PURE__ */ new WeakMap();
+	_requireStacks = /* @__PURE__ */ new WeakMap();
+	BUILTIN_LUA_MODULES = /* @__PURE__ */ new Set([
+		"_G",
+		"base",
+		"package",
+		"coroutine",
+		"string",
+		"table",
+		"math",
+		"io",
+		"os",
+		"debug",
+		"bit"
+	]);
 	_config = {
 		searchPaths: [...DEFAULT_SEARCH_PATHS],
 		vfsLoader: null,
@@ -252697,6 +252712,9 @@ do
 			error("loop or previous error loading module '" .. modname .. "'", 2)
 		end
 		if current ~= nil and current ~= false then
+			if type(__ro_on_require_cached) == 'function' then
+				__ro_on_require_cached(modname)
+			end
 			return current
 		end
 
@@ -252705,14 +252723,20 @@ do
 			error("'package.loaders' must be a table", 2)
 		end
 
+		if type(__ro_on_require_start) == 'function' then
+			__ro_on_require_start(modname)
+		end
+
 		local errors = {}
 		local loader = nil
+		local matched_searcher = nil
 		for i = 1, #searchers do
 			local searcher = searchers[i]
 			if type(searcher) == 'function' then
 				local res = searcher(modname)
 				if type(res) == 'function' then
 					loader = res
+					matched_searcher = searcher
 					break
 				elseif type(res) == 'string' then
 					table.insert(errors, res)
@@ -252721,7 +252745,14 @@ do
 		end
 
 		if loader == nil then
+			if type(__ro_on_require_end) == 'function' then
+				__ro_on_require_end(modname, false)
+			end
 			error("module '" .. modname .. "' not found:" .. table.concat(errors), 2)
+		end
+
+		if matched_searcher ~= vfs_searcher and type(__ro_on_require_untracked) == 'function' then
+			__ro_on_require_untracked(modname)
 		end
 
 		package.loaded[modname] = _sentinel
@@ -252730,6 +252761,9 @@ do
 			if package.loaded[modname] == _sentinel then
 				package.loaded[modname] = nil
 			end
+			if type(__ro_on_require_end) == 'function' then
+				__ro_on_require_end(modname, false)
+			end
 			error(result, 2)
 		end
 
@@ -252737,6 +252771,10 @@ do
 			package.loaded[modname] = result
 		elseif package.loaded[modname] == nil or package.loaded[modname] == _sentinel then
 			package.loaded[modname] = true
+		end
+
+		if type(__ro_on_require_end) == 'function' then
+			__ro_on_require_end(modname, true)
 		end
 
 		return package.loaded[modname]
@@ -252840,7 +252878,125 @@ end
 		*/
 		static startDependencyTracking(lua) {
 			if (!lua || typeof lua !== "object") return;
-			_dependencyTrackers.set(lua, /* @__PURE__ */ new Map());
+			_dependencyTrackers.set(lua, {
+				lookups: /* @__PURE__ */ new Map(),
+				untracked: false
+			});
+		}
+		/**
+		* Mark the active dependency tracker and any in-progress require frames as having
+		* an unprovenanced dependency (preventing persistent parsed-table caching).
+		*
+		* @param {object} lua - Wasmoon Lua instance
+		*/
+		static markUntrackedDependency(lua) {
+			if (!lua || typeof lua !== "object") return;
+			const tracker = _dependencyTrackers.get(lua);
+			if (tracker) tracker.untracked = true;
+			const stack = _requireStacks.get(lua);
+			if (stack) for (let i = 0; i < stack.length; ++i) stack[i].untracked = true;
+		}
+		/**
+		* Record a resolved (or missing) Lua module/file lookup outcome into any active
+		* dependency tracker and in-progress `require()` provenance frames.
+		*
+		* @param {object} lua - Wasmoon Lua instance
+		* @param {object} lookup
+		* @param {'module'|'file'} [lookup.kind='module']
+		* @param {string} lookup.target - Original requested module name or filename
+		* @param {string|null} [lookup.searchPath=null] - Active Lua `package.path` when resolved
+		* @param {string|null} [lookup.resolvedPath=null] - Winning candidate path/URL, or null if not found
+		* @param {Uint8Array|ArrayBuffer|null} [lookup.bytes=null] - Raw bytes of the winning candidate
+		*/
+		static recordLookup(lua, lookup) {
+			if (!lua || !lookup || !lookup.target) return;
+			const tracker = _dependencyTrackers.get(lua);
+			const stack = _requireStacks.get(lua);
+			if (!tracker && (!stack || stack.length === 0)) return;
+			const kind = lookup.kind === "file" ? "file" : "module";
+			const searchPath = lookup.searchPath || null;
+			const resolvedPath = lookup.resolvedPath || null;
+			const bytes = lookup.bytes ? LuaModuleLoader.toLocalUint8Array(lookup.bytes) : null;
+			const key = `${kind}::${lookup.target}::${searchPath || ""}`;
+			const entry = {
+				kind,
+				target: lookup.target,
+				searchPath,
+				resolvedPath,
+				bytes: bytes && bytes.byteLength > 0 ? bytes : null
+			};
+			if (tracker) tracker.lookups.set(key, entry);
+			if (stack) for (let i = 0; i < stack.length; ++i) stack[i].lookups.set(key, entry);
+		}
+		/**
+		* Called at the Lua `require()` boundary when a module is returned from `package.loaded`.
+		* Propagates the module's recorded provenance (including transitive lookups) into the
+		* active tracker and any enclosing `require()` frames, or marks untracked if provenance
+		* is unavailable for a non-builtin module.
+		*
+		* @param {object} lua
+		* @param {string|Uint8Array} modname
+		*/
+		static onRequireCached(lua, modname) {
+			const decoded = LuaModuleLoader.decodeLuaString(modname);
+			if (!decoded || BUILTIN_LUA_MODULES.has(decoded)) return;
+			const provenanceMap = _vmProvenance.get(lua);
+			const prov = provenanceMap ? provenanceMap.get(decoded) : null;
+			if (!prov) {
+				LuaModuleLoader.markUntrackedDependency(lua);
+				return;
+			}
+			const tracker = _dependencyTrackers.get(lua);
+			const stack = _requireStacks.get(lua);
+			if (prov.untracked) LuaModuleLoader.markUntrackedDependency(lua);
+			for (const [key, entry] of prov.lookups.entries()) {
+				if (tracker) tracker.lookups.set(key, entry);
+				if (stack) for (let i = 0; i < stack.length; ++i) stack[i].lookups.set(key, entry);
+			}
+		}
+		/**
+		* Called at the start of a new `require(modname)` load in Lua.
+		*
+		* @param {object} lua
+		* @param {string|Uint8Array} modname
+		*/
+		static onRequireStart(lua, modname) {
+			if (!lua || typeof lua !== "object") return;
+			const decoded = LuaModuleLoader.decodeLuaString(modname);
+			let stack = _requireStacks.get(lua);
+			if (!stack) {
+				stack = [];
+				_requireStacks.set(lua, stack);
+			}
+			stack.push({
+				modname: decoded,
+				lookups: /* @__PURE__ */ new Map(),
+				untracked: false
+			});
+		}
+		/**
+		* Called at the end of a `require(modname)` load in Lua.
+		*
+		* @param {object} lua
+		* @param {string|Uint8Array} modname
+		* @param {boolean} succeeded
+		*/
+		static onRequireEnd(lua, modname, succeeded) {
+			if (!lua || typeof lua !== "object") return;
+			const stack = _requireStacks.get(lua);
+			if (!stack || stack.length === 0) return;
+			const frame = stack.pop();
+			if (succeeded && frame && frame.modname) {
+				let provenanceMap = _vmProvenance.get(lua);
+				if (!provenanceMap) {
+					provenanceMap = /* @__PURE__ */ new Map();
+					_vmProvenance.set(lua, provenanceMap);
+				}
+				provenanceMap.set(frame.modname, {
+					lookups: frame.lookups,
+					untracked: frame.untracked
+				});
+			}
 		}
 		/**
 		* Record a resolved dependency path and its raw bytes if tracking is active for `lua`.
@@ -252851,42 +253007,58 @@ end
 		*/
 		static recordDependency(lua, candidate, data) {
 			if (!lua || !candidate) return;
-			const tracker = _dependencyTrackers.get(lua);
-			if (!tracker) return;
-			const bytes = data ? LuaModuleLoader.toLocalUint8Array(data) : null;
-			if (bytes && bytes.byteLength > 0) tracker.set(candidate, bytes);
+			LuaModuleLoader.recordLookup(lua, {
+				kind: "file",
+				target: candidate,
+				searchPath: null,
+				resolvedPath: candidate,
+				bytes: data
+			});
 		}
 		/**
-		* Stop recording dependencies for `lua` and return the sorted list of resolved dependencies.
+		* Stop recording dependencies for `lua` and return `{ lookups, untracked }`.
 		*
 		* @param {object} lua - Wasmoon Lua instance
-		* @returns {Array<{path: string, bytes: Uint8Array}>}
+		* @returns {{ lookups: Array<{kind: 'module'|'file', target: string, searchPath: string|null, resolvedPath: string|null, bytes: Uint8Array|null}>, untracked: boolean }}
 		*/
 		static stopDependencyTracking(lua) {
-			if (!lua || typeof lua !== "object") return [];
+			if (!lua || typeof lua !== "object") return {
+				lookups: [],
+				untracked: false
+			};
 			const tracker = _dependencyTrackers.get(lua);
 			_dependencyTrackers.delete(lua);
-			if (!tracker || tracker.size === 0) return [];
-			return Array.from(tracker.entries()).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([path, bytes]) => ({
-				path,
-				bytes
-			}));
+			if (!tracker) return {
+				lookups: [],
+				untracked: false
+			};
+			return {
+				lookups: Array.from(tracker.lookups.entries()).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0).map(([, entry]) => entry),
+				untracked: tracker.untracked
+			};
 		}
 		/**
-		* Read bytes for a synchronously resolved candidate and record it when tracking is active.
+		* Read bytes for a synchronously resolved candidate and record its lookup outcome when tracking is active.
 		*
 		* @param {object} lua
-		* @param {{ candidate?: string, memfsPath?: string }} res
+		* @param {{ kind: 'module'|'file', target: string, searchPath?: string|null, candidate?: string, memfsPath?: string }} info
 		*/
-		static _trackSyncResolution(lua, res) {
-			if (!lua || !res || !res.candidate || !_dependencyTrackers.has(lua)) return;
-			let bytes = _bufferCache.get(res.candidate) || null;
-			if (!bytes && lua?.luaApi?.module?.FS && res.memfsPath) try {
-				bytes = lua.luaApi.module.FS.readFile(res.memfsPath);
+		static _trackSyncResolution(lua, info) {
+			const stack = _requireStacks.get(lua);
+			if (!lua || !info || !info.target || !_dependencyTrackers.has(lua) && (!stack || stack.length === 0)) return;
+			let bytes = info.candidate ? _bufferCache.get(info.candidate) || null : null;
+			if (!bytes && info.candidate && lua?.luaApi?.module?.FS && info.memfsPath) try {
+				bytes = lua.luaApi.module.FS.readFile(info.memfsPath);
 			} catch (_err) {
 				bytes = null;
 			}
-			if (bytes) LuaModuleLoader.recordDependency(lua, res.candidate, bytes);
+			LuaModuleLoader.recordLookup(lua, {
+				kind: info.kind,
+				target: info.target,
+				searchPath: info.searchPath || null,
+				resolvedPath: info.candidate || null,
+				bytes
+			});
 		}
 		/**
 		* Clear internal module buffer, in-flight, and negative-lookup caches.
@@ -253353,7 +253525,13 @@ end
 			for (const candidate of candidates) {
 				const res = LuaModuleLoader.resolveCandidateSync(lua, candidate);
 				if (res.found) {
-					LuaModuleLoader._trackSyncResolution(lua, res);
+					LuaModuleLoader._trackSyncResolution(lua, {
+						kind: "module",
+						target: decodedMod,
+						searchPath: decodedSearch,
+						candidate: res.candidate,
+						memfsPath: res.memfsPath
+					});
 					return {
 						found: true,
 						needsAsync: false,
@@ -253370,6 +253548,12 @@ end
 					triedMessage: LuaModuleLoader.formatTriedMessage(candidates)
 				};
 			}
+			LuaModuleLoader._trackSyncResolution(lua, {
+				kind: "module",
+				target: decodedMod,
+				searchPath: decodedSearch,
+				candidate: null
+			});
 			return {
 				found: false,
 				needsAsync: false,
@@ -253397,7 +253581,13 @@ end
 			for (const candidate of candidates) {
 				const res = LuaModuleLoader.resolveCandidateSync(lua, candidate);
 				if (res.found) {
-					LuaModuleLoader._trackSyncResolution(lua, res);
+					LuaModuleLoader._trackSyncResolution(lua, {
+						kind: "file",
+						target: decodedFile,
+						searchPath: decodedSearch,
+						candidate: res.candidate,
+						memfsPath: res.memfsPath
+					});
 					return {
 						found: true,
 						needsAsync: false,
@@ -253414,6 +253604,12 @@ end
 					triedMessage: LuaModuleLoader.formatTriedMessage(candidates)
 				};
 			}
+			LuaModuleLoader._trackSyncResolution(lua, {
+				kind: "file",
+				target: decodedFile,
+				searchPath: decodedSearch,
+				candidate: null
+			});
 			return {
 				found: false,
 				needsAsync: false,
@@ -253592,7 +253788,13 @@ end
 			for (const candidate of candidates) {
 				const syncRes = LuaModuleLoader.resolveCandidateSync(lua, candidate);
 				if (syncRes.found) {
-					LuaModuleLoader._trackSyncResolution(lua, syncRes);
+					LuaModuleLoader._trackSyncResolution(lua, {
+						kind: isFile ? "file" : "module",
+						target: decodedTarget,
+						searchPath: decodedSearch,
+						candidate: syncRes.candidate,
+						memfsPath: syncRes.memfsPath
+					});
 					if (preloadNested && !visited.has(candidate)) {
 						visited.add(candidate);
 						let cachedBytes = _bufferCache.get(candidate);
@@ -253619,7 +253821,13 @@ end
 					const bytes = await LuaModuleLoader.loadCandidateData(candidate, options);
 					const memfsPath = LuaModuleLoader.toMemfsPath(candidate);
 					const mountedPath = LuaModuleLoader.mountBuffer(lua, memfsPath, bytes);
-					LuaModuleLoader.recordDependency(lua, candidate, bytes);
+					LuaModuleLoader.recordLookup(lua, {
+						kind: isFile ? "file" : "module",
+						target: decodedTarget,
+						searchPath: decodedSearch,
+						resolvedPath: candidate,
+						bytes
+					});
 					if (Configs.get("debugAI", false)) console.log(`[LuaModuleLoader] Loaded "${candidate}" -> "${mountedPath}"`);
 					if (preloadNested && !visited.has(candidate)) {
 						visited.add(candidate);
@@ -253637,6 +253845,13 @@ end
 					};
 				} catch (_err) {}
 			}
+			LuaModuleLoader.recordLookup(lua, {
+				kind: isFile ? "file" : "module",
+				target: decodedTarget,
+				searchPath: decodedSearch,
+				resolvedPath: null,
+				bytes: null
+			});
 			return {
 				found: false,
 				candidates,
@@ -253786,6 +254001,18 @@ end
 					...options,
 					isFile: true
 				}).then(() => true);
+			};
+			ctx.__ro_on_require_cached = (modname) => {
+				LuaModuleLoader.onRequireCached(lua, modname);
+			};
+			ctx.__ro_on_require_start = (modname) => {
+				LuaModuleLoader.onRequireStart(lua, modname);
+			};
+			ctx.__ro_on_require_untracked = () => {
+				LuaModuleLoader.markUntrackedDependency(lua);
+			};
+			ctx.__ro_on_require_end = (modname, succeeded) => {
+				LuaModuleLoader.onRequireEnd(lua, modname, Boolean(succeeded));
 			};
 			if (!existingState || !existingState.initialized || hasExplicitSearchPaths) {
 				ctx.__ro_initial_package_path = configuredPackagePath;
@@ -365979,6 +366206,24 @@ var init_Songs = __esmMin((() => {
 }));
 // src/DB/Loaders/ParsedTableCache.js
 /**
+* Serialize tracked Lua parses per VM instance so concurrent DB startup loads
+* cannot overwrite or drain each other's dependency tracker or Lua globals.
+*
+* @param {object} lua - Wasmoon Lua instance
+* @param {function(): Promise<any>} task
+* @returns {Promise<any>}
+*/
+function runSerializedForLuaVm(lua, task) {
+	if (!lua || typeof lua !== "object" && typeof lua !== "function") return task();
+	const run = (_luaVmQueues.get(lua) || Promise.resolve()).then(task, task);
+	const settled = run.then(() => void 0, () => void 0);
+	_luaVmQueues.set(lua, settled);
+	settled.finally(() => {
+		if (_luaVmQueues.get(lua) === settled) _luaVmQueues.delete(lua);
+	});
+	return run;
+}
+/**
 * Normalize an ArrayBuffer or ArrayBufferView into a Uint8Array view.
 *
 * @param {ArrayBuffer|ArrayBufferView} input
@@ -366070,7 +366315,7 @@ function awaitTransaction(tx) {
 		};
 	});
 }
-var TOUCH_THROTTLE_MS, _pendingWrites, ParsedTableCache;
+var TOUCH_THROTTLE_MS, _pendingWrites, _luaVmQueues, ParsedTableCache;
 var init_ParsedTableCache = __esmMin((() => {
 	init_Configs();
 	init_Client();
@@ -366078,6 +366323,7 @@ var init_ParsedTableCache = __esmMin((() => {
 	init_ResourceCache();
 	TOUCH_THROTTLE_MS = 6e4;
 	_pendingWrites = /* @__PURE__ */ new Map();
+	_luaVmQueues = /* @__PURE__ */ new WeakMap();
 	ParsedTableCache = class ParsedTableCache {
 		/**
 		* Whether parsed table caching is enabled.
@@ -366326,9 +366572,20 @@ var init_ParsedTableCache = __esmMin((() => {
 			});
 		}
 		/**
+		* Build a fingerprint of the active LuaModuleLoader search configuration.
+		*
+		* @returns {string}
+		*/
+		static getLuaSearchConfigFingerprint() {
+			const paths = LuaModuleLoader.getSearchPaths();
+			const remoteBase = Configs.get("luaRemoteBaseUrl", "") || "";
+			return `${paths.join(";")}|${remoteBase}`;
+		}
+		/**
 		* Convenience wrapper around `getOrParse` for Lua `.lub`/`.lua` table loaders.
-		* Automatically tracks resolved Lua module/file dependencies via `LuaModuleLoader`
-		* during `parse()` and revalidates their hashes on subsequent cache lookups.
+		* Automatically tracks resolved and missing Lua module/file lookups via `LuaModuleLoader`
+		* during `parse()`, and revalidates search configuration, candidate priority order,
+		* and winning-file hashes on subsequent cache lookups.
 		*
 		* @param {object} options
 		* @param {object} options.lua - Wasmoon Lua instance
@@ -366344,6 +366601,7 @@ var init_ParsedTableCache = __esmMin((() => {
 		*/
 		static async getOrParseLua({ lua, tableId, sourceKey, buffers, charpage = "default", parserVersion = 1, namespace = ParsedTableCache.getDefaultNamespace(), parse, shouldCache }) {
 			let trackedDependencies = [];
+			let hasUntrackedDeps = false;
 			return ParsedTableCache.getOrParse({
 				tableId,
 				sourceKey,
@@ -366351,39 +366609,63 @@ var init_ParsedTableCache = __esmMin((() => {
 				charpage,
 				parserVersion,
 				namespace,
-				shouldCache,
+				shouldCache: (data) => {
+					if (hasUntrackedDeps) return false;
+					return typeof shouldCache === "function" ? !!shouldCache(data) : true;
+				},
 				getDependencies: () => trackedDependencies,
 				validateDependencies: async (deps) => {
+					const currentSearchConfig = ParsedTableCache.getLuaSearchConfigFingerprint();
 					for (let i = 0; i < deps.length; ++i) {
 						const dep = deps[i];
-						if (!dep || !dep.path || !dep.hash) return false;
-						const depBytes = await ParsedTableCache.loadLuaDependencyBytes(dep.path);
-						if (!depBytes) return false;
-						if (await ParsedTableCache.computeBytesHash(depBytes) !== dep.hash) return false;
+						if (!dep || !dep.target) return false;
+						if (dep.searchConfig !== void 0 && dep.searchConfig !== currentSearchConfig) return false;
+						const candidates = dep.kind === "file" ? LuaModuleLoader.resolveFileCandidates(dep.target, dep.searchPath || void 0) : LuaModuleLoader.resolveCandidates(dep.target, dep.searchPath || void 0);
+						let currentWinner = null;
+						let currentBytes = null;
+						for (let c = 0; c < candidates.length; ++c) {
+							const bytes = await ParsedTableCache.loadLuaDependencyBytes(candidates[c]);
+							if (bytes) {
+								currentWinner = candidates[c];
+								currentBytes = bytes;
+								break;
+							}
+						}
+						if (currentWinner !== dep.resolvedPath) return false;
+						if (currentWinner !== null) {
+							if (!dep.hash || !currentBytes) return false;
+							if (await ParsedTableCache.computeBytesHash(currentBytes) !== dep.hash) return false;
+						}
 					}
 					return true;
 				},
-				parse: async () => {
+				parse: () => runSerializedForLuaVm(lua, async () => {
+					const searchConfig = ParsedTableCache.getLuaSearchConfigFingerprint();
+					hasUntrackedDeps = false;
 					LuaModuleLoader.startDependencyTracking(lua);
-					let resolvedDeps = [];
 					try {
 						return await parse();
 					} finally {
-						resolvedDeps = LuaModuleLoader.stopDependencyTracking(lua);
-						if (resolvedDeps.length > 0) {
-							const hashedDeps = [];
-							for (let i = 0; i < resolvedDeps.length; ++i) {
-								const dep = resolvedDeps[i];
-								const depHash = await ParsedTableCache.computeBytesHash(dep.bytes);
-								hashedDeps.push({
-									path: dep.path,
-									hash: depHash
+						const { lookups, untracked } = LuaModuleLoader.stopDependencyTracking(lua);
+						hasUntrackedDeps = untracked;
+						if (!untracked && lookups.length > 0) {
+							const recorded = [];
+							for (let i = 0; i < lookups.length; ++i) {
+								const dep = lookups[i];
+								const depHash = dep.resolvedPath && dep.bytes ? await ParsedTableCache.computeBytesHash(dep.bytes) : null;
+								recorded.push({
+									kind: dep.kind || "module",
+									target: dep.target,
+									searchPath: dep.searchPath || null,
+									resolvedPath: dep.resolvedPath || null,
+									hash: depHash,
+									searchConfig
 								});
 							}
-							trackedDependencies = hashedDeps;
+							trackedDependencies = recorded;
 						} else trackedDependencies = [];
 					}
-				}
+				})
 			});
 		}
 		/**
@@ -407174,30 +407456,6 @@ var init_ItemRandomOptionTable = __esmMin((() => {
 	};
 }));
 // src/DB/Items/ItemDatabase.js
-/**
-* Load raw bytes for a tracked Lua dependency path (VFS or remote URL).
-*
-* @param {string} depPath
-* @returns {Promise<Uint8Array|null>}
-*/
-async function loadDependencyBytes(depPath) {
-	if (!depPath) return null;
-	if (LuaModuleLoader.isRemoteUrl(depPath)) try {
-		return await LuaModuleLoader.loadCandidateData(depPath);
-	} catch (_err) {
-		return null;
-	}
-	return new Promise((resolve) => {
-		Client.loadFile(depPath, (file) => {
-			if (!file) {
-				resolve(null);
-				return;
-			}
-			const bytes = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
-			resolve(bytes && bytes.byteLength > 0 ? bytes : null);
-		}, () => resolve(null));
-	});
-}
 function clearTable(table) {
 	for (const key of Object.keys(table)) delete table[key];
 	if (Array.isArray(table)) table.length = 0;
@@ -407255,24 +407513,13 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 				if (!buffer || !(buffer.byteLength > 0)) return;
 				const userCharpage = resolveUserCharpage();
-				let trackedDependencies = [];
-				const { data: parsedItems, fromCache } = await ParsedTableCache.getOrParse({
+				const { data: parsedItems, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
 					tableId: "itemInfo",
 					sourceKey: filename,
 					buffers: [buffer],
 					charpage: userCharpage,
 					parserVersion: ITEM_INFO_PARSER_VERSION,
-					getDependencies: () => trackedDependencies,
-					validateDependencies: async (deps) => {
-						for (let i = 0; i < deps.length; ++i) {
-							const dep = deps[i];
-							if (!dep || !dep.path || !dep.hash) return false;
-							const depBytes = await loadDependencyBytes(dep.path);
-							if (!depBytes) return false;
-							if (await ParsedTableCache.computeBytesHash(depBytes) !== dep.hash) return false;
-						}
-						return true;
-					},
 					parse: async () => {
 						console.log("Loading file \"" + filename + "\"...");
 						const fileItems = {};
@@ -407314,7 +407561,6 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							return 1;
 						};
 						let mounted = false;
-						LuaModuleLoader.startDependencyTracking(lua);
 						try {
 							try {
 								lua.doStringSync("tbl = nil");
@@ -407372,25 +407618,12 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 									main_item()
 								`);
 						} finally {
-							const resolvedDeps = LuaModuleLoader.stopDependencyTracking(lua);
 							if (mounted) try {
 								lua.unmountFile(filename);
 							} catch (_e) {}
 							try {
 								lua.doStringSync("tbl = nil");
 							} catch (_e) {}
-							if (resolvedDeps.length > 0) {
-								const hashedDeps = [];
-								for (let i = 0; i < resolvedDeps.length; ++i) {
-									const dep = resolvedDeps[i];
-									const depHash = await ParsedTableCache.computeBytesHash(dep.bytes);
-									hashedDeps.push({
-										path: dep.path,
-										hash: depHash
-									});
-								}
-								trackedDependencies = hashedDeps;
-							} else trackedDependencies = [];
 						}
 						return fileItems;
 					}
@@ -408272,7 +408505,6 @@ var init_ItemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
 	init_ParsedTableCache();
-	init_LuaModuleLoader();
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
@@ -420184,6 +420416,10 @@ var init_SkillDescriptions = __esmMin((() => {
 	SkillDescription = {};
 }));
 // src/DB/Skills/SkillLoaders.js
+function encodeSkidFingerprint(skidMap) {
+	const sorted = Object.keys(skidMap).sort().map((key) => [key, skidMap[key]]);
+	return new TextEncoder().encode(JSON.stringify(sorted));
+}
 function createSkillLoaders(DB, getUserCharpage) {
 	const userStringDecoder = CodepageManager;
 	const resolveUserCharpage = typeof getUserCharpage === "function" ? getUserCharpage : () => getUserCharpage;
@@ -420193,11 +420429,13 @@ function createSkillLoaders(DB, getUserCharpage) {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 				if (!buffer || !(buffer.byteLength > 0)) return;
 				const userCharpage = resolveUserCharpage();
+				const skidSnapshot = { ...SkillConst_default };
+				const skidBytes = encodeSkidFingerprint(skidSnapshot);
 				const { data: parsedSkills, fromCache } = await ParsedTableCache.getOrParseLua({
 					lua,
 					tableId: "skillInfoList",
 					sourceKey: filename,
-					buffers: [buffer],
+					buffers: [buffer, skidBytes],
 					charpage: userCharpage,
 					parserVersion: SKILL_INFO_PARSER_VERSION,
 					parse: async () => {
@@ -420246,7 +420484,7 @@ function createSkillLoaders(DB, getUserCharpage) {
 							skills[skillId].NeedSkillList[jobId].push([requiredSkillId, requiredLevel]);
 							return 1;
 						};
-						ctx.SKID = SkillConst_default;
+						ctx.SKID = skidSnapshot;
 						await lua.doString(`
 								if SKID then
 									__SKID_ORIGINAL = SKID
@@ -420333,11 +420571,17 @@ function createSkillLoaders(DB, getUserCharpage) {
 			try {
 				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 				if (!buffer || !(buffer.byteLength > 0)) return;
+				const skidSnapshot = { ...SkillConst_default };
+				const skidBytes = encodeSkidFingerprint(skidSnapshot);
 				const { data: parsedTree, fromCache } = await ParsedTableCache.getOrParseLua({
 					lua,
 					tableId: "skillTreeView",
 					sourceKey: [inheritFilename, filename],
-					buffers: [inheritBuffer, buffer],
+					buffers: [
+						inheritBuffer,
+						buffer,
+						skidBytes
+					],
 					charpage: "default",
 					parserVersion: SKILL_TREE_PARSER_VERSION,
 					parse: async () => {
@@ -420391,7 +420635,7 @@ function createSkillLoaders(DB, getUserCharpage) {
 										return true
 									end
 								`);
-							ctx.SKID = SkillConst_default;
+							ctx.SKID = skidSnapshot;
 							await lua.doString(`
 									if SKID then
 										__SKID_ORIGINAL = SKID
@@ -420467,8 +420711,8 @@ var init_SkillLoaders = __esmMin((() => {
 	init_SkillTreeView();
 	init_SkillTreeMerge();
 	init_Client();
-	SKILL_INFO_PARSER_VERSION = 1;
-	SKILL_TREE_PARSER_VERSION = 1;
+	SKILL_INFO_PARSER_VERSION = 2;
+	SKILL_TREE_PARSER_VERSION = 2;
 }));
 // src/DB/Status/StatusEffectTable.js
 var StatusEffectTable_default;
@@ -421039,7 +421283,7 @@ function loadStateIconInfo(basePath, callback, onEnd, getUserCharpage) {
 					};
 					ctx.SetStatusIcon = (id, iconName, priority) => {
 						const icon = userStringDecoder$1.decode(iconName);
-						if (!statusUpdates[id]) statusUpdates[id] = { descript: [] };
+						if (!statusUpdates[id]) statusUpdates[id] = {};
 						statusUpdates[id].icon = icon;
 						if (typeof priority === "number") statusUpdates[id].iconPriority = priority;
 						return 1;
@@ -421129,10 +421373,14 @@ function loadStateIconInfo(basePath, callback, onEnd, getUserCharpage) {
 			if (parsed) {
 				Object.assign(StatusConst_default, parsed.scUpdates);
 				if (!StatusConst_default.BLANK) StatusConst_default.BLANK = -1;
-				for (const [id, info] of Object.entries(parsed.statusUpdates)) StatusInfo[id] = {
-					...StatusInfo[id] || {},
-					...info
-				};
+				for (const [id, info] of Object.entries(parsed.statusUpdates)) {
+					const merged = {
+						...StatusInfo[id] || {},
+						...info
+					};
+					if (!merged.descript) merged.descript = [];
+					StatusInfo[id] = merged;
+				}
 			}
 		} catch (e) {
 			console.error("[loadStateIconInfo] Lua Error:", e);
@@ -421150,7 +421398,7 @@ var init_StatusInfoLoader = __esmMin((() => {
 	init_StatusConst();
 	init_StatusInfo();
 	init_Client();
-	STATE_ICON_PARSER_VERSION = 1;
+	STATE_ICON_PARSER_VERSION = 2;
 	userStringDecoder$1 = CodepageManager;
 }));
 // src/Vendors/xmlparse.js
@@ -426262,81 +426510,86 @@ function loadPetInfo(filename, callback, onEnd) {
 		try {
 			const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
 			if (!buffer || !(buffer.byteLength > 0)) return;
-			const { data: parsed, fromCache } = await ParsedTableCache.getOrParseLua({
-				lua,
-				tableId: "petInfo",
-				sourceKey: filename,
-				buffers: [buffer],
-				charpage: "default",
-				parserVersion: PET_INFO_PARSER_VERSION,
-				parse: async () => {
-					console.log("Loading file \"" + filename + "\"...");
-					let npcIdentityMounted = false;
-					const npcIdentityPath = filename.replace(/[^/\\]+$/, "npcidentity.lub");
-					try {
-						if (lua.doStringSync("return type(jobtbl) ~= \"table\"")) {
-							const npcBuf = await ParsedTableCache.loadLuaDependencyBytes(npcIdentityPath);
-							if (npcBuf) {
-								lua.mountFile(npcIdentityPath, npcBuf);
-								npcIdentityMounted = true;
-								await lua.doFile(npcIdentityPath);
-							}
-						}
-						lua.mountFile(filename, buffer);
-						await lua.doFile(filename);
-						const readLuaTable = (tableName) => {
-							const result = {};
-							const ctx = lua.ctx;
-							ctx.__push_kv = (k, v) => {
-								const key = k instanceof Uint8Array ? userStringDecoder.decode(k) : k;
-								const val = v instanceof Uint8Array ? userStringDecoder.decode(v) : v;
-								result[key] = val;
-								return 1;
-							};
-							lua.doStringSync(`
-									for k, v in pairs(${tableName}) do
-										__push_kv(k, v)
-									end
-								`);
-							return result;
-						};
-						const eggMap = readLuaTable("PetEggItemID_PetJobID");
-						const petNames = readLuaTable("PetNameTable");
-						const petStrings = readLuaTable("PetStringTable");
-						const petIllusts = readLuaTable("PetIllustNameTable_Eng");
-						const petAccIDs = readLuaTable("PetAccIDs");
-						const petAccNames = readLuaTable("PetAccActNameTable");
-						const dbTable = {};
-						for (const eggId in eggMap) {
-							const jobId = Number(eggMap[eggId]);
-							const petName = petNames[jobId] || null;
-							const accKey = petName ? `ACC_${petName.toUpperCase()}` : null;
-							const accId = accKey ? petAccIDs[accKey] || null : null;
-							dbTable[jobId] = {
-								PetJobID: jobId,
-								PetEggID: Number(eggId),
-								PetName: petName,
-								PetString: petStrings[jobId] || null,
-								PetIllust: petIllusts[jobId] || null,
-								PetAcc_ID: accId,
-								PetAcc_Name: accId ? petAccNames[accId] || null : null
-							};
-						}
-						const eggToJob = {};
-						for (const jobID in dbTable) {
-							const pet = dbTable[jobID];
-							eggToJob[pet.PetEggID] = Number(jobID);
-						}
-						return {
-							dbTable,
-							eggToJob
-						};
-					} finally {
-						lua.unmountFile(filename);
-						if (npcIdentityMounted) lua.unmountFile(npcIdentityPath);
+			const npcIdentityPath = filename.replace(/[^/\\]+$/, "npcidentity.lub");
+			const npcIdentityBuf = await ParsedTableCache.loadLuaDependencyBytes(npcIdentityPath);
+			const parsePetInfo = async () => {
+				console.log("Loading file \"" + filename + "\"...");
+				let npcIdentityMounted = false;
+				try {
+					if (npcIdentityBuf) {
+						lua.mountFile(npcIdentityPath, npcIdentityBuf);
+						npcIdentityMounted = true;
+						await lua.doFile(npcIdentityPath);
 					}
+					lua.mountFile(filename, buffer);
+					await lua.doFile(filename);
+					const readLuaTable = (tableName) => {
+						const result = {};
+						const ctx = lua.ctx;
+						ctx.__push_kv = (k, v) => {
+							const key = k instanceof Uint8Array ? userStringDecoder.decode(k) : k;
+							const val = v instanceof Uint8Array ? userStringDecoder.decode(v) : v;
+							result[key] = val;
+							return 1;
+						};
+						lua.doStringSync(`
+								for k, v in pairs(${tableName}) do
+									__push_kv(k, v)
+								end
+							`);
+						return result;
+					};
+					const eggMap = readLuaTable("PetEggItemID_PetJobID");
+					const petNames = readLuaTable("PetNameTable");
+					const petStrings = readLuaTable("PetStringTable");
+					const petIllusts = readLuaTable("PetIllustNameTable_Eng");
+					const petAccIDs = readLuaTable("PetAccIDs");
+					const petAccNames = readLuaTable("PetAccActNameTable");
+					const dbTable = {};
+					for (const eggId in eggMap) {
+						const jobId = Number(eggMap[eggId]);
+						const petName = petNames[jobId] || null;
+						const accKey = petName ? `ACC_${petName.toUpperCase()}` : null;
+						const accId = accKey ? petAccIDs[accKey] || null : null;
+						dbTable[jobId] = {
+							PetJobID: jobId,
+							PetEggID: Number(eggId),
+							PetName: petName,
+							PetString: petStrings[jobId] || null,
+							PetIllust: petIllusts[jobId] || null,
+							PetAcc_ID: accId,
+							PetAcc_Name: accId ? petAccNames[accId] || null : null
+						};
+					}
+					const eggToJob = {};
+					for (const jobID in dbTable) {
+						const pet = dbTable[jobID];
+						eggToJob[pet.PetEggID] = Number(jobID);
+					}
+					return {
+						dbTable,
+						eggToJob
+					};
+				} finally {
+					lua.unmountFile(filename);
+					if (npcIdentityMounted) lua.unmountFile(npcIdentityPath);
 				}
-			});
+			};
+			let parsed;
+			let fromCache = false;
+			if (npcIdentityBuf) {
+				const result = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "petInfo",
+					sourceKey: [npcIdentityPath, filename],
+					buffers: [npcIdentityBuf, buffer],
+					charpage: "default",
+					parserVersion: PET_INFO_PARSER_VERSION,
+					parse: parsePetInfo
+				});
+				parsed = result.data;
+				fromCache = result.fromCache;
+			} else parsed = await parsePetInfo();
 			if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
 			if (parsed) {
 				PetDBTable = parsed.dbTable;
@@ -426538,7 +426791,7 @@ var init_PetDatabase = __esmMin((() => {
 	init_PetFriendlyState();
 	init_PetMessageConst();
 	init_Client();
-	PET_INFO_PARSER_VERSION = 1;
+	PET_INFO_PARSER_VERSION = 2;
 	PET_EVOLUTION_PARSER_VERSION = 1;
 	userStringDecoder = CodepageManager;
 	PetTalkTable = {};

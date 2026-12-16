@@ -407617,49 +407617,61 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			if (committedItems && Object.prototype.hasOwnProperty.call(committedItems, ItemID)) return null;
 			throw new Error("Item " + ItemID + " was not registered before metadata callback");
 		}
-		ctx.AddItem = (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
-			const targetItems = stagingState.current;
-			if (!targetItems) throw new Error("Item registration callback called outside active parse");
-			targetItems[ItemID] = {
-				unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
-				unidentifiedResourceName: userStringDecoder.decode(unidentifiedResourceName),
-				identifiedDisplayName: userStringDecoder.decode(identifiedDisplayName, userCharpage),
-				identifiedResourceName: userStringDecoder.decode(identifiedResourceName),
-				unidentifiedDescriptionName: [],
-				identifiedDescriptionName: [],
-				EffectID: null,
-				costume: null,
-				PackageID: null,
-				slotCount,
-				ClassNum
-			};
-			return 1;
+		const callbacks = {
+			AddItem: (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
+				const targetItems = stagingState.current;
+				if (!targetItems) throw new Error("Item registration callback called outside active parse");
+				targetItems[ItemID] = {
+					unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
+					unidentifiedResourceName: userStringDecoder.decode(unidentifiedResourceName),
+					identifiedDisplayName: userStringDecoder.decode(identifiedDisplayName, userCharpage),
+					identifiedResourceName: userStringDecoder.decode(identifiedResourceName),
+					unidentifiedDescriptionName: [],
+					identifiedDescriptionName: [],
+					EffectID: null,
+					costume: null,
+					PackageID: null,
+					slotCount,
+					ClassNum
+				};
+				return 1;
+			},
+			AddItemUnidentifiedDesc: (ItemID, v) => {
+				const item = getMutableItem(ItemID);
+				if (item) item.unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+				return 1;
+			},
+			AddItemIdentifiedDesc: (ItemID, v) => {
+				const item = getMutableItem(ItemID);
+				if (item) item.identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+				return 1;
+			},
+			AddItemEffectInfo: (ItemID, EffectID) => {
+				const item = getMutableItem(ItemID);
+				if (item) item.EffectID = EffectID;
+				return 1;
+			},
+			AddItemIsCostume: (ItemID, costume) => {
+				const item = getMutableItem(ItemID);
+				if (item) item.costume = costume;
+				return 1;
+			},
+			AddItemPackageID: (ItemID, PackageID) => {
+				const item = getMutableItem(ItemID);
+				if (item) item.PackageID = PackageID;
+				return 1;
+			}
 		};
-		ctx.AddItemUnidentifiedDesc = (ItemID, v) => {
-			const item = getMutableItem(ItemID);
-			if (item) item.unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
-			return 1;
-		};
-		ctx.AddItemIdentifiedDesc = (ItemID, v) => {
-			const item = getMutableItem(ItemID);
-			if (item) item.identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
-			return 1;
-		};
-		ctx.AddItemEffectInfo = (ItemID, EffectID) => {
-			const item = getMutableItem(ItemID);
-			if (item) item.EffectID = EffectID;
-			return 1;
-		};
-		ctx.AddItemIsCostume = (ItemID, costume) => {
-			const item = getMutableItem(ItemID);
-			if (item) item.costume = costume;
-			return 1;
-		};
-		ctx.AddItemPackageID = (ItemID, PackageID) => {
-			const item = getMutableItem(ItemID);
-			if (item) item.PackageID = PackageID;
-			return 1;
-		};
+		function restoreCallbacks() {
+			ctx.AddItem = callbacks.AddItem;
+			ctx.AddItemUnidentifiedDesc = callbacks.AddItemUnidentifiedDesc;
+			ctx.AddItemIdentifiedDesc = callbacks.AddItemIdentifiedDesc;
+			ctx.AddItemEffectInfo = callbacks.AddItemEffectInfo;
+			ctx.AddItemIsCostume = callbacks.AddItemIsCostume;
+			ctx.AddItemPackageID = callbacks.AddItemPackageID;
+		}
+		restoreCallbacks();
+		return restoreCallbacks;
 	}
 	function applyParsedItemMap(parsedItems) {
 		if (parsedItems && typeof parsedItems === "object") for (const [itemId, item] of Object.entries(parsedItems)) {
@@ -407773,7 +407785,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					parse: async () => {
 						const combinedItems = {};
 						const stagingState = { current: null };
-						bindItemInfoLuaContext(lua.ctx, stagingState, userCharpage, combinedItems);
+						const restoreCallbacks = bindItemInfoLuaContext(lua.ctx, stagingState, userCharpage, combinedItems);
 						let anySucceeded = false;
 						try {
 							try {
@@ -407784,6 +407796,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 								console.log("Loading file \"" + path + "\"...");
 								const fileItems = {};
 								stagingState.current = fileItems;
+								restoreCallbacks();
 								let mounted = false;
 								try {
 									try {
@@ -407819,7 +407832,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 						} finally {
 							stagingState.current = null;
 							try {
-								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTblRef = nil; _roSavedTblEntries = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTblRef = nil; _roSavedTblEntries = nil; _roSavedTblMt = nil");
 							} catch (_e) {}
 						}
 						return combinedItems;
@@ -408710,36 +408723,50 @@ var init_ItemDatabase = __esmMin((() => {
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
-	ITEM_INFO_PARSER_VERSION = 9;
+	ITEM_INFO_PARSER_VERSION = 11;
 	MAIN_ITEM_LUA = buildMainItemLua(false);
 	MAIN_ITEM_ALLOW_NO_TBL_LUA = buildMainItemLua(true);
 	SNAPSHOT_TBL_LUA = `
 	_roSavedTblRef = nil
 	_roSavedTblEntries = nil
+	_roSavedTblMt = nil
 	if type(tbl) == "table" then
 		_roSavedTblRef = tbl
+		local _getmt = (debug and debug.getmetatable) or getmetatable
+		_roSavedTblMt = _getmt(tbl)
 		_roSavedTblEntries = {}
-		for k, v in pairs(tbl) do
-			_roSavedTblEntries[k] = v
+		local k, v = next(tbl, nil)
+		while k ~= nil do
+			rawset(_roSavedTblEntries, k, v)
+			k, v = next(tbl, k)
 		end
 	end
 `;
 	RESTORE_TBL_LUA = `
 	if _roSavedTblRef ~= nil then
-		for k in pairs(_roSavedTblRef) do
-			if _roSavedTblEntries[k] == nil then
-				_roSavedTblRef[k] = nil
+		local _setmt = (debug and debug.setmetatable) or setmetatable
+		pcall(_setmt, _roSavedTblRef, nil)
+		local k = next(_roSavedTblRef, nil)
+		while k ~= nil do
+			local nextK = next(_roSavedTblRef, k)
+			if rawget(_roSavedTblEntries, k) == nil then
+				rawset(_roSavedTblRef, k, nil)
 			end
+			k = nextK
 		end
-		for k, v in pairs(_roSavedTblEntries) do
-			_roSavedTblRef[k] = v
+		local sk, sv = next(_roSavedTblEntries, nil)
+		while sk ~= nil do
+			rawset(_roSavedTblRef, sk, sv)
+			sk, sv = next(_roSavedTblEntries, sk)
 		end
+		pcall(_setmt, _roSavedTblRef, _roSavedTblMt)
 		tbl = _roSavedTblRef
 	else
 		tbl = nil
 	end
 	_roSavedTblRef = nil
 	_roSavedTblEntries = nil
+	_roSavedTblMt = nil
 `;
 	defaultItems = Object.fromEntries(Object.entries(ItemTable_default).map(([id, item]) => [id, { ...item }]));
 }));

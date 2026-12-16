@@ -407643,9 +407643,11 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil");
 							} catch (_e) {}
 						}
+						if (Object.keys(fileItems).length === 0) throw new Error("No usable item records found in \"" + filename + "\"");
 						return fileItems;
 					}
 				});
+				if (!parsedItems || typeof parsedItems !== "object" || Object.keys(parsedItems).length === 0) return;
 				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
 				applyParsedItemMap(parsedItems);
 				wasSuccessful = true;
@@ -407702,7 +407704,6 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					parserVersion: ITEM_INFO_PARSER_VERSION,
 					parse: async () => {
 						const combinedItems = {};
-						bindItemInfoLuaContext(lua.ctx, combinedItems, userCharpage);
 						let anySucceeded = false;
 						try {
 							try {
@@ -407711,15 +407712,24 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							for (let i = 0; i < loadedEntries.length; ++i) {
 								const { path, buffer } = loadedEntries[i];
 								console.log("Loading file \"" + path + "\"...");
+								const fileItems = {};
+								bindItemInfoLuaContext(lua.ctx, fileItems, userCharpage);
 								let mounted = false;
 								try {
+									try {
+										lua.doStringSync(SNAPSHOT_TBL_LUA);
+									} catch (_e) {}
 									lua.mountFile(path, buffer);
 									mounted = true;
 									await lua.doFile(path);
 									lua.doStringSync(MAIN_ITEM_LUA);
+									for (const [itemId, item] of Object.entries(fileItems)) if (!Object.prototype.hasOwnProperty.call(combinedItems, itemId)) combinedItems[itemId] = item;
 									anySucceeded = true;
 								} catch (error) {
 									console.error("[loadItemInfo] Error loading " + path + ": ", error);
+									try {
+										lua.doStringSync(RESTORE_TBL_LUA);
+									} catch (_e) {}
 								} finally {
 									if (mounted) try {
 										lua.unmountFile(path);
@@ -407729,7 +407739,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							if (!anySucceeded) throw new Error("All custom itemInfo files failed to parse");
 						} finally {
 							try {
-								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTbl = nil");
 							} catch (_e) {}
 						}
 						return combinedItems;
@@ -408612,7 +408622,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 		loadEnchantListFile
 	};
 }
-var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, defaultItems;
+var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, SNAPSHOT_TBL_LUA, RESTORE_TBL_LUA, defaultItems;
 var init_ItemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
@@ -408620,15 +408630,16 @@ var init_ItemDatabase = __esmMin((() => {
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
-	ITEM_INFO_PARSER_VERSION = 2;
+	ITEM_INFO_PARSER_VERSION = 5;
 	MAIN_ITEM_LUA = `
 	function main_item()
 		if type(tbl) ~= "table" then
 			error("tbl not defined")
 		end
+		local _fileProcessed = {}
 		for ItemID, DESC in pairs(tbl) do
-			if not _roItemInfoProcessed[ItemID] and DESC.identifiedDescriptionName and #DESC.identifiedDescriptionName > 0 then
-				_roItemInfoProcessed[ItemID] = true
+			if not _roItemInfoProcessed[ItemID] and not _fileProcessed[ItemID] and DESC.identifiedDescriptionName and #DESC.identifiedDescriptionName > 0 then
+				_fileProcessed[ItemID] = true
 				result, msg = AddItem(ItemID, DESC.unidentifiedDisplayName, DESC.unidentifiedResourceName, DESC.identifiedDisplayName, DESC.identifiedResourceName, DESC.slotCount, DESC.ClassNum)
 				if not result then
 					error(msg or "AddItem failed")
@@ -408665,9 +408676,25 @@ var init_ItemDatabase = __esmMin((() => {
 				end
 			end
 		end
+		for ItemID, _ in pairs(_fileProcessed) do
+			_roItemInfoProcessed[ItemID] = true
+		end
 		return true, "good"
 	end
 	main_item()
+`;
+	SNAPSHOT_TBL_LUA = `
+	_roSavedTbl = nil
+	if type(tbl) == "table" then
+		_roSavedTbl = {}
+		for k, v in pairs(tbl) do
+			_roSavedTbl[k] = v
+		end
+	end
+`;
+	RESTORE_TBL_LUA = `
+	tbl = _roSavedTbl
+	_roSavedTbl = nil
 `;
 	defaultItems = Object.fromEntries(Object.entries(ItemTable_default).map(([id, item]) => [id, { ...item }]));
 }));
@@ -422990,7 +423017,7 @@ function deserializeStream(data, startIndex, numberOfDocuments, documents, docSt
 	}
 	return index;
 }
-var TypedArrayPrototypeGetSymbolToStringTag, BSON_MAJOR_VERSION, BSON_VERSION_SYMBOL, BSON_INT32_MAX, BSON_INT32_MIN, BSON_INT64_MAX, BSON_INT64_MIN, JS_INT_MAX, JS_INT_MIN, BSON_DATA_NUMBER, BSON_DATA_STRING, BSON_DATA_OBJECT, BSON_DATA_ARRAY, BSON_DATA_BINARY, BSON_DATA_UNDEFINED, BSON_DATA_OID, BSON_DATA_BOOLEAN, BSON_DATA_DATE, BSON_DATA_NULL, BSON_DATA_REGEXP, BSON_DATA_DBPOINTER, BSON_DATA_CODE, BSON_DATA_SYMBOL, BSON_DATA_CODE_W_SCOPE, BSON_DATA_INT, BSON_DATA_TIMESTAMP, BSON_DATA_LONG, BSON_DATA_DECIMAL128, BSON_DATA_MIN_KEY, BSON_DATA_MAX_KEY, BSON_BINARY_SUBTYPE_DEFAULT, BSON_BINARY_SUBTYPE_UUID_NEW, BSONType, BSONError, BSONVersionError, BSONRuntimeError, BSONOffsetError, TextDecoderFatal, TextDecoderNonFatal, nodeJsByteUtils, webRandomBytes, HEX_DIGIT, webByteUtils, ByteUtils, bsonType, BSONValue, FLOAT, FLOAT_BYTES, isBigEndian, NumberUtils, Binary, UUID_BYTE_LENGTH, UUID_WITHOUT_DASHES, UUID_WITH_DASHES, UUID, Code, DBRef, wasm, TWO_PWR_16_DBL, TWO_PWR_24_DBL, TWO_PWR_32_DBL, TWO_PWR_64_DBL, TWO_PWR_63_DBL, INT_CACHE, UINT_CACHE, MAX_INT64_STRING_LENGTH, DECIMAL_REG_EX, Long, PARSE_STRING_REGEXP, PARSE_INF_REGEXP, PARSE_NAN_REGEXP, EXPONENT_MAX, EXPONENT_MIN, EXPONENT_BIAS, MAX_DIGITS, NAN_BUFFER, INF_NEGATIVE_BUFFER, INF_POSITIVE_BUFFER, EXPONENT_REGEX, COMBINATION_MASK, EXPONENT_MASK, COMBINATION_INFINITY, COMBINATION_NAN, Decimal128, Double, Int32, MaxKey, MinKey, __idCache, byteToHex, hexCharCodeToNibble, ObjectId, BSONRegExp, BSONSymbol, LongWithoutOverridesClass, Timestamp, JS_INT_MAX_LONG, JS_INT_MIN_LONG, allowedDBRefKeys, regexp, ignoreKeys, keysToCodecs, BSON_TYPE_MAPPINGS, EJSON, BSONElementType, onDemand, MAXSIZE, buffer, bson;
+var TypedArrayPrototypeGetSymbolToStringTag, BSON_MAJOR_VERSION, BSON_VERSION_SYMBOL, BSON_INT32_MAX, BSON_INT32_MIN, BSON_INT64_MAX, BSON_INT64_MIN, JS_INT_MAX, JS_INT_MIN, BSON_DATA_NUMBER, BSON_DATA_STRING, BSON_DATA_OBJECT, BSON_DATA_ARRAY, BSON_DATA_BINARY, BSON_DATA_UNDEFINED, BSON_DATA_OID, BSON_DATA_BOOLEAN, BSON_DATA_DATE, BSON_DATA_NULL, BSON_DATA_REGEXP, BSON_DATA_DBPOINTER, BSON_DATA_CODE, BSON_DATA_SYMBOL, BSON_DATA_CODE_W_SCOPE, BSON_DATA_INT, BSON_DATA_TIMESTAMP, BSON_DATA_LONG, BSON_DATA_DECIMAL128, BSON_DATA_MIN_KEY, BSON_DATA_MAX_KEY, BSON_BINARY_SUBTYPE_DEFAULT, BSON_BINARY_SUBTYPE_UUID_NEW, BSONType, BSONError, BSONVersionError, BSONRuntimeError, BSONOffsetError, TextDecoderFatal, TextDecoderNonFatal, nodeJsByteUtils, webRandomBytes, HEX_DIGIT, webByteUtils, ByteUtils, bsonType, BSONValue, FLOAT, INT64, BYTES, isBigEndian, NumberUtils, Binary, UUID_BYTE_LENGTH, UUID_WITHOUT_DASHES, UUID_WITH_DASHES, UUID, Code, DBRef, wasm, TWO_PWR_16_DBL, TWO_PWR_24_DBL, TWO_PWR_32_DBL, TWO_PWR_64_DBL, TWO_PWR_63_DBL, INT_CACHE, UINT_CACHE, MAX_INT64_STRING_LENGTH, DECIMAL_REG_EX, Long, PARSE_STRING_REGEXP, PARSE_INF_REGEXP, PARSE_NAN_REGEXP, EXPONENT_MAX, EXPONENT_MIN, EXPONENT_BIAS, MAX_DIGITS, NAN_BUFFER, INF_NEGATIVE_BUFFER, INF_POSITIVE_BUFFER, EXPONENT_REGEX, COMBINATION_MASK, EXPONENT_MASK, COMBINATION_INFINITY, COMBINATION_NAN, Decimal128, Double, Int32, MaxKey, MinKey, __idCache, byteToHex, hexCharCodeToNibble, ObjectId, BSONRegExp, BSONSymbol, LongWithoutOverridesClass, Timestamp, JS_INT_MAX_LONG, JS_INT_MIN_LONG, allowedDBRefKeys, regexp, ignoreKeys, keysToCodecs, BSON_TYPE_MAPPINGS, EJSON, BSONElementType, onDemand, MAXSIZE, buffer, bson;
 var init_bson = __esmMin((() => {
 	TypedArrayPrototypeGetSymbolToStringTag = (() => {
 		const g = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
@@ -423318,9 +423345,10 @@ var init_bson = __esmMin((() => {
 		}
 	};
 	FLOAT = /* @__PURE__ */ new Float64Array(1);
-	FLOAT_BYTES = new Uint8Array(FLOAT.buffer, 0, 8);
-	FLOAT[0] = -1;
-	isBigEndian = FLOAT_BYTES[7] === 0;
+	INT64 = new BigInt64Array(FLOAT.buffer, 0, 1);
+	BYTES = new Uint8Array(FLOAT.buffer, 0, 8);
+	INT64[0] = 72623859790382856n;
+	isBigEndian = BYTES[7] === 8;
 	NumberUtils = {
 		isBigEndian,
 		getNonnegativeInt32LE(source, offset) {
@@ -423336,30 +423364,52 @@ var init_bson = __esmMin((() => {
 		getUint32BE(source, offset) {
 			return source[offset + 3] + source[offset + 2] * 256 + source[offset + 1] * 65536 + source[offset] * 16777216;
 		},
-		getBigInt64LE(source, offset) {
-			const hi = BigInt(source[offset + 4] + source[offset + 5] * 256 + source[offset + 6] * 65536 + (source[offset + 7] << 24));
-			const lo = BigInt(source[offset] + source[offset + 1] * 256 + source[offset + 2] * 65536 + source[offset + 3] * 16777216);
-			return (hi << 32n) + lo;
+		getBigInt64LE: isBigEndian ? (source, offset) => {
+			const first = source[offset];
+			const final = source[offset + 7];
+			if (first === void 0 || final === void 0) throw new BSONError("Attempt to access memory outside buffer bounds");
+			BYTES[7] = first;
+			BYTES[6] = source[offset + 1];
+			BYTES[5] = source[offset + 2];
+			BYTES[4] = source[offset + 3];
+			BYTES[3] = source[offset + 4];
+			BYTES[2] = source[offset + 5];
+			BYTES[1] = source[offset + 6];
+			BYTES[0] = final;
+			return INT64[0];
+		} : (source, offset) => {
+			const first = source[offset];
+			const final = source[offset + 7];
+			if (first === void 0 || final === void 0) throw new BSONError("Attempt to access memory outside buffer bounds");
+			BYTES[0] = first;
+			BYTES[1] = source[offset + 1];
+			BYTES[2] = source[offset + 2];
+			BYTES[3] = source[offset + 3];
+			BYTES[4] = source[offset + 4];
+			BYTES[5] = source[offset + 5];
+			BYTES[6] = source[offset + 6];
+			BYTES[7] = final;
+			return INT64[0];
 		},
 		getFloat64LE: isBigEndian ? (source, offset) => {
-			FLOAT_BYTES[7] = source[offset];
-			FLOAT_BYTES[6] = source[offset + 1];
-			FLOAT_BYTES[5] = source[offset + 2];
-			FLOAT_BYTES[4] = source[offset + 3];
-			FLOAT_BYTES[3] = source[offset + 4];
-			FLOAT_BYTES[2] = source[offset + 5];
-			FLOAT_BYTES[1] = source[offset + 6];
-			FLOAT_BYTES[0] = source[offset + 7];
+			BYTES[7] = source[offset];
+			BYTES[6] = source[offset + 1];
+			BYTES[5] = source[offset + 2];
+			BYTES[4] = source[offset + 3];
+			BYTES[3] = source[offset + 4];
+			BYTES[2] = source[offset + 5];
+			BYTES[1] = source[offset + 6];
+			BYTES[0] = source[offset + 7];
 			return FLOAT[0];
 		} : (source, offset) => {
-			FLOAT_BYTES[0] = source[offset];
-			FLOAT_BYTES[1] = source[offset + 1];
-			FLOAT_BYTES[2] = source[offset + 2];
-			FLOAT_BYTES[3] = source[offset + 3];
-			FLOAT_BYTES[4] = source[offset + 4];
-			FLOAT_BYTES[5] = source[offset + 5];
-			FLOAT_BYTES[6] = source[offset + 6];
-			FLOAT_BYTES[7] = source[offset + 7];
+			BYTES[0] = source[offset];
+			BYTES[1] = source[offset + 1];
+			BYTES[2] = source[offset + 2];
+			BYTES[3] = source[offset + 3];
+			BYTES[4] = source[offset + 4];
+			BYTES[5] = source[offset + 5];
+			BYTES[6] = source[offset + 6];
+			BYTES[7] = source[offset + 7];
 			return FLOAT[0];
 		},
 		setInt32BE(destination, offset, value) {
@@ -423382,47 +423432,50 @@ var init_bson = __esmMin((() => {
 			destination[offset + 3] = value;
 			return 4;
 		},
-		setBigInt64LE(destination, offset, value) {
-			const mask32bits = 4294967295n;
-			let lo = Number(value & mask32bits);
-			destination[offset] = lo;
-			lo >>= 8;
-			destination[offset + 1] = lo;
-			lo >>= 8;
-			destination[offset + 2] = lo;
-			lo >>= 8;
-			destination[offset + 3] = lo;
-			let hi = Number(value >> 32n & mask32bits);
-			destination[offset + 4] = hi;
-			hi >>= 8;
-			destination[offset + 5] = hi;
-			hi >>= 8;
-			destination[offset + 6] = hi;
-			hi >>= 8;
-			destination[offset + 7] = hi;
+		setBigInt64LE: isBigEndian ? (destination, offset, value) => {
+			INT64[0] = value;
+			destination[offset] = BYTES[7];
+			destination[offset + 1] = BYTES[6];
+			destination[offset + 2] = BYTES[5];
+			destination[offset + 3] = BYTES[4];
+			destination[offset + 4] = BYTES[3];
+			destination[offset + 5] = BYTES[2];
+			destination[offset + 6] = BYTES[1];
+			destination[offset + 7] = BYTES[0];
+			return 8;
+		} : (destination, offset, value) => {
+			INT64[0] = value;
+			destination[offset] = BYTES[0];
+			destination[offset + 1] = BYTES[1];
+			destination[offset + 2] = BYTES[2];
+			destination[offset + 3] = BYTES[3];
+			destination[offset + 4] = BYTES[4];
+			destination[offset + 5] = BYTES[5];
+			destination[offset + 6] = BYTES[6];
+			destination[offset + 7] = BYTES[7];
 			return 8;
 		},
 		setFloat64LE: isBigEndian ? (destination, offset, value) => {
 			FLOAT[0] = value;
-			destination[offset] = FLOAT_BYTES[7];
-			destination[offset + 1] = FLOAT_BYTES[6];
-			destination[offset + 2] = FLOAT_BYTES[5];
-			destination[offset + 3] = FLOAT_BYTES[4];
-			destination[offset + 4] = FLOAT_BYTES[3];
-			destination[offset + 5] = FLOAT_BYTES[2];
-			destination[offset + 6] = FLOAT_BYTES[1];
-			destination[offset + 7] = FLOAT_BYTES[0];
+			destination[offset] = BYTES[7];
+			destination[offset + 1] = BYTES[6];
+			destination[offset + 2] = BYTES[5];
+			destination[offset + 3] = BYTES[4];
+			destination[offset + 4] = BYTES[3];
+			destination[offset + 5] = BYTES[2];
+			destination[offset + 6] = BYTES[1];
+			destination[offset + 7] = BYTES[0];
 			return 8;
 		} : (destination, offset, value) => {
 			FLOAT[0] = value;
-			destination[offset] = FLOAT_BYTES[0];
-			destination[offset + 1] = FLOAT_BYTES[1];
-			destination[offset + 2] = FLOAT_BYTES[2];
-			destination[offset + 3] = FLOAT_BYTES[3];
-			destination[offset + 4] = FLOAT_BYTES[4];
-			destination[offset + 5] = FLOAT_BYTES[5];
-			destination[offset + 6] = FLOAT_BYTES[6];
-			destination[offset + 7] = FLOAT_BYTES[7];
+			destination[offset] = BYTES[0];
+			destination[offset + 1] = BYTES[1];
+			destination[offset + 2] = BYTES[2];
+			destination[offset + 3] = BYTES[3];
+			destination[offset + 4] = BYTES[4];
+			destination[offset + 5] = BYTES[5];
+			destination[offset + 6] = BYTES[6];
+			destination[offset + 7] = BYTES[7];
 			return 8;
 		}
 	};

@@ -85322,9 +85322,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 		/** Used to ensure capturing order of template delimiters. */
 		var reNoMatch = /($^)/;
 		/** Used to match unescaped characters in compiled string literals. */
-		var reUnescapedString = /['\n\r\u2028\u2029\\]/g;
-		/** Used to compose unicode character classes. */
-		var rsAstralRange = "\\ud800-\\udfff", rsComboRange = "\\u0300-\\u036f\\ufe20-\\ufe2f\\u20d0-\\u20ff", rsDingbatRange = "\\u2700-\\u27bf", rsLowerRange = "a-z\\xdf-\\xf6\\xf8-\\xff", rsMathOpRange = "\\xac\\xb1\\xd7\\xf7", rsNonCharRange = "\\x00-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\xbf", rsPunctuationRange = "\\u2000-\\u206f", rsSpaceRange = " \\t\\x0b\\f\\xa0\\ufeff\\n\\r\\u2028\\u2029\\u1680\\u180e\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u202f\\u205f\\u3000", rsUpperRange = "A-Z\\xc0-\\xd6\\xd8-\\xde", rsVarRange = "\\ufe0e\\ufe0f", rsBreakRange = rsMathOpRange + rsNonCharRange + rsPunctuationRange + rsSpaceRange;
+		var reUnescapedString = /['\n\r\u2028\u2029\\]/g, rsAstralRange = "\\ud800-\\udfff", rsComboRange = "\\u0300-\\u036f\\ufe20-\\ufe2f\\u20d0-\\u20ff", rsDingbatRange = "\\u2700-\\u27bf", rsLowerRange = "a-z\\xdf-\\xf6\\xf8-\\xff", rsUpperRange = "A-Z\\xc0-\\xd6\\xd8-\\xde", rsVarRange = "\\ufe0e\\ufe0f", rsBreakRange = "\\xac\\xb1\\xd7\\xf7\\x00-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\xbf\\u2000-\\u206f \\t\\x0b\\f\\xa0\\ufeff\\n\\r\\u2028\\u2029\\u1680\\u180e\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200a\\u202f\\u205f\\u3000";
 		/** Used to compose unicode capture groups. */
 		var rsApos = "['’]", rsAstral = "[" + rsAstralRange + "]", rsBreak = "[" + rsBreakRange + "]", rsCombo = "[" + rsComboRange + "]", rsDigits = "\\d+", rsDingbat = "[" + rsDingbatRange + "]", rsLower = "[" + rsLowerRange + "]", rsMisc = "[^" + rsAstralRange + rsBreakRange + rsDigits + rsDingbatRange + rsLowerRange + rsUpperRange + "]", rsFitz = "\\ud83c[\\udffb-\\udfff]", rsModifier = "(?:" + rsCombo + "|" + rsFitz + ")", rsNonAstral = "[^" + rsAstralRange + "]", rsRegional = "(?:\\ud83c[\\udde6-\\uddff]){2}", rsSurrPair = "[\\ud800-\\udbff][\\udc00-\\udfff]", rsUpper = "[" + rsUpperRange + "]", rsZWJ = "\\u200d";
 		/** Used to compose unicode regexes. */
@@ -89189,7 +89187,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 					while (++index < length) {
 						func = funcs[index];
 						var funcName = getFuncName(func), data = funcName == "wrapper" ? getData(func) : undefined;
-						if (data && isLaziable(data[0]) && data[1] == (WRAP_ARY_FLAG | WRAP_CURRY_FLAG | WRAP_PARTIAL_FLAG | WRAP_REARG_FLAG) && !data[4].length && data[9] == 1) wrapper = wrapper[getFuncName(data[0])].apply(wrapper, data[3]);
+						if (data && isLaziable(data[0]) && data[1] == 424 && !data[4].length && data[9] == 1) wrapper = wrapper[getFuncName(data[0])].apply(wrapper, data[3]);
 						else wrapper = func.length == 1 && isLaziable(func) ? wrapper[funcName]() : wrapper.thru(func);
 					}
 					return function() {
@@ -89221,7 +89219,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			* @returns {Function} Returns the new wrapped function.
 			*/
 			function createHybrid(func, bitmask, thisArg, partials, holders, partialsRight, holdersRight, argPos, ary, arity) {
-				var isAry = bitmask & WRAP_ARY_FLAG, isBind = bitmask & WRAP_BIND_FLAG, isBindKey = bitmask & WRAP_BIND_KEY_FLAG, isCurried = bitmask & (WRAP_CURRY_FLAG | WRAP_CURRY_RIGHT_FLAG), isFlip = bitmask & WRAP_FLIP_FLAG, Ctor = isBindKey ? undefined : createCtor(func);
+				var isAry = bitmask & WRAP_ARY_FLAG, isBind = bitmask & WRAP_BIND_FLAG, isBindKey = bitmask & WRAP_BIND_KEY_FLAG, isCurried = bitmask & 24, isFlip = bitmask & WRAP_FLIP_FLAG, Ctor = isBindKey ? undefined : createCtor(func);
 				function wrapper() {
 					var length = arguments.length, args = Array(length), index = length;
 					while (index--) args[index] = arguments[index];
@@ -89395,7 +89393,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 				var isCurry = bitmask & WRAP_CURRY_FLAG, newHolders = isCurry ? holders : undefined, newHoldersRight = isCurry ? undefined : holders, newPartials = isCurry ? partials : undefined, newPartialsRight = isCurry ? undefined : partials;
 				bitmask |= isCurry ? WRAP_PARTIAL_FLAG : WRAP_PARTIAL_RIGHT_FLAG;
 				bitmask &= ~(isCurry ? WRAP_PARTIAL_RIGHT_FLAG : WRAP_PARTIAL_FLAG);
-				if (!(bitmask & WRAP_CURRY_BOUND_FLAG)) bitmask &= ~(WRAP_BIND_FLAG | WRAP_BIND_KEY_FLAG);
+				if (!(bitmask & WRAP_CURRY_BOUND_FLAG)) bitmask &= -4;
 				var newData = [
 					func,
 					bitmask,
@@ -89488,7 +89486,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 				if (!isBindKey && typeof func != "function") throw new TypeError(FUNC_ERROR_TEXT);
 				var length = partials ? partials.length : 0;
 				if (!length) {
-					bitmask &= ~(WRAP_PARTIAL_FLAG | WRAP_PARTIAL_RIGHT_FLAG);
+					bitmask &= -97;
 					partials = holders = undefined;
 				}
 				ary = ary === undefined ? ary : nativeMax(toInteger(ary), 0);
@@ -89518,10 +89516,10 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 				partials = newData[3];
 				holders = newData[4];
 				arity = newData[9] = newData[9] === undefined ? isBindKey ? 0 : func.length : nativeMax(newData[9] - length, 0);
-				if (!arity && bitmask & (WRAP_CURRY_FLAG | WRAP_CURRY_RIGHT_FLAG)) bitmask &= ~(WRAP_CURRY_FLAG | WRAP_CURRY_RIGHT_FLAG);
+				if (!arity && bitmask & 24) bitmask &= -25;
 				if (!bitmask || bitmask == WRAP_BIND_FLAG) var result = createBind(func, bitmask, thisArg);
 				else if (bitmask == WRAP_CURRY_FLAG || bitmask == WRAP_CURRY_RIGHT_FLAG) result = createCurry(func, bitmask, arity);
-				else if ((bitmask == WRAP_PARTIAL_FLAG || bitmask == (WRAP_BIND_FLAG | WRAP_PARTIAL_FLAG)) && !holders.length) result = createPartial(func, bitmask, thisArg, partials);
+				else if ((bitmask == WRAP_PARTIAL_FLAG || bitmask == 33) && !holders.length) result = createPartial(func, bitmask, thisArg, partials);
 				else result = createHybrid.apply(undefined, newData);
 				return setWrapToString((data ? baseSetData : setData)(result, newData), func, bitmask);
 			}
@@ -90216,8 +90214,8 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			* @returns {Array} Returns `data`.
 			*/
 			function mergeData(data, source) {
-				var bitmask = data[1], srcBitmask = source[1], newBitmask = bitmask | srcBitmask, isCommon = newBitmask < (WRAP_BIND_FLAG | WRAP_BIND_KEY_FLAG | WRAP_ARY_FLAG);
-				var isCombo = srcBitmask == WRAP_ARY_FLAG && bitmask == WRAP_CURRY_FLAG || srcBitmask == WRAP_ARY_FLAG && bitmask == WRAP_REARG_FLAG && data[7].length <= source[8] || srcBitmask == (WRAP_ARY_FLAG | WRAP_REARG_FLAG) && source[7].length <= source[8] && bitmask == WRAP_CURRY_FLAG;
+				var bitmask = data[1], srcBitmask = source[1], newBitmask = bitmask | srcBitmask, isCommon = newBitmask < 131;
+				var isCombo = srcBitmask == WRAP_ARY_FLAG && bitmask == WRAP_CURRY_FLAG || srcBitmask == WRAP_ARY_FLAG && bitmask == WRAP_REARG_FLAG && data[7].length <= source[8] || srcBitmask == 384 && source[7].length <= source[8] && bitmask == WRAP_CURRY_FLAG;
 				if (!(isCommon || isCombo)) return data;
 				if (srcBitmask & WRAP_BIND_FLAG) {
 					data[2] = source[2];
@@ -93510,7 +93508,7 @@ var require_lodash = /* @__PURE__ */ __commonJSMin(((exports, module, this$2) =>
 			* // => 'hiya fred!'
 			*/
 			var bindKey = baseRest(function(object, key, partials) {
-				var bitmask = WRAP_BIND_FLAG | WRAP_BIND_KEY_FLAG;
+				var bitmask = 3;
 				if (partials.length) {
 					var holders = replaceHolders(partials, getHolder(bindKey));
 					bitmask |= WRAP_PARTIAL_FLAG;
@@ -99957,7 +99955,7 @@ function formatProperty(ctx, value, recurseTimes, visibleKeys, key, array) {
 }
 function reduceToSingleString(output, base, braces) {
 	if (output.reduce(function(prev, cur) {
-		if (cur.indexOf("\n") >= 0);
+		cur.indexOf("\n");
 		return prev + cur.replace(/\u001b\[\d\d?m/g, "").length + 1;
 	}, 0) > 60) return braces[0] + (base === "" ? "" : base + "\n ") + " " + output.join(",\n  ") + " " + braces[1];
 	return braces[0] + base + " " + output.join(", ") + " " + braces[1];
@@ -124337,7 +124335,7 @@ var init_BinaryWriter = __esmMin((() => {
 		if (len) str = String(str).substr(0, len);
 		let i, count;
 		const data = CodepageManager.encode(str, "utf-8");
-		if (!len && data.length > str.length) {}
+		!len && (data.length, str.length);
 		for (i = 0, count = len || data.length; i < count; ++i) this.setUint8(offset + i, data[i]);
 	};
 	/**
@@ -407549,6 +407547,60 @@ var init_ItemRandomOptionTable = __esmMin((() => {
 	};
 }));
 // src/DB/Items/ItemDatabase.js
+function buildMainItemLua(allowMissingTbl) {
+	return `
+	function main_item()
+		if type(tbl) ~= "table" then
+			${allowMissingTbl ? "return true, \"direct\"" : "error(\"tbl not defined\")"}
+		end
+		local _fileProcessed = {}
+		for ItemID, DESC in pairs(tbl) do
+			if not _roItemInfoProcessed[ItemID] and not _fileProcessed[ItemID] and DESC.identifiedDescriptionName and #DESC.identifiedDescriptionName > 0 then
+				_fileProcessed[ItemID] = true
+				result, msg = AddItem(ItemID, DESC.unidentifiedDisplayName, DESC.unidentifiedResourceName, DESC.identifiedDisplayName, DESC.identifiedResourceName, DESC.slotCount, DESC.ClassNum)
+				if not result then
+					error(msg or "AddItem failed")
+				end
+				for k, v in pairs(DESC.unidentifiedDescriptionName) do
+					result, msg = AddItemUnidentifiedDesc(ItemID, v)
+					if not result then
+						error(msg or "AddItemUnidentifiedDesc failed")
+					end
+				end
+				for k, v in pairs(DESC.identifiedDescriptionName) do
+					result, msg = AddItemIdentifiedDesc(ItemID, v)
+					if not result then
+						error(msg or "AddItemIdentifiedDesc failed")
+					end
+				end
+				if nil ~= DESC.EffectID then
+					result, msg = AddItemEffectInfo(ItemID, DESC.EffectID)
+					if not result then
+						error(msg or "AddItemEffectInfo failed")
+					end
+				end
+				if nil ~= DESC.costume then
+					result, msg = AddItemIsCostume(ItemID, DESC.costume)
+					if not result then
+						error(msg or "AddItemIsCostume failed")
+					end
+				end
+				if nil ~= DESC.PackageID then
+					result, msg = AddItemPackageID(ItemID, DESC.PackageID)
+					if not result then
+						error(msg or "AddItemPackageID failed")
+					end
+				end
+			end
+		end
+		for ItemID, _ in pairs(_fileProcessed) do
+			_roItemInfoProcessed[ItemID] = true
+		end
+		return true, "good"
+	end
+	main_item()
+`;
+}
 function normalizeItemInfoPath(filename) {
 	if (filename.indexOf("System/") !== 0 && filename.indexOf("SystemEN/") !== 0 && filename.indexOf("System\\") !== 0 && filename.indexOf("SystemEN\\") !== 0) return "System/" + filename;
 	return filename;
@@ -407601,8 +407653,16 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			EnchantListTable
 		]) clearTable(table);
 	}
-	function bindItemInfoLuaContext(ctx, targetItems, userCharpage) {
+	function bindItemInfoLuaContext(ctx, stagingState, userCharpage, committedItems = null) {
+		function getMutableItem(ItemID) {
+			const targetItems = stagingState.current;
+			if (targetItems && Object.prototype.hasOwnProperty.call(targetItems, ItemID)) return targetItems[ItemID];
+			if (committedItems && Object.prototype.hasOwnProperty.call(committedItems, ItemID)) return null;
+			throw new Error("Item " + ItemID + " was not registered before metadata callback");
+		}
 		ctx.AddItem = (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
+			const targetItems = stagingState.current;
+			if (!targetItems) throw new Error("Item registration callback called outside active parse");
 			targetItems[ItemID] = {
 				unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
 				unidentifiedResourceName: userStringDecoder.decode(unidentifiedResourceName),
@@ -407619,23 +407679,28 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			return 1;
 		};
 		ctx.AddItemUnidentifiedDesc = (ItemID, v) => {
-			targetItems[ItemID].unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+			const item = getMutableItem(ItemID);
+			if (item) item.unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
 			return 1;
 		};
 		ctx.AddItemIdentifiedDesc = (ItemID, v) => {
-			targetItems[ItemID].identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+			const item = getMutableItem(ItemID);
+			if (item) item.identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
 			return 1;
 		};
 		ctx.AddItemEffectInfo = (ItemID, EffectID) => {
-			targetItems[ItemID].EffectID = EffectID;
+			const item = getMutableItem(ItemID);
+			if (item) item.EffectID = EffectID;
 			return 1;
 		};
 		ctx.AddItemIsCostume = (ItemID, costume) => {
-			targetItems[ItemID].costume = costume;
+			const item = getMutableItem(ItemID);
+			if (item) item.costume = costume;
 			return 1;
 		};
 		ctx.AddItemPackageID = (ItemID, PackageID) => {
-			targetItems[ItemID].PackageID = PackageID;
+			const item = getMutableItem(ItemID);
+			if (item) item.PackageID = PackageID;
 			return 1;
 		};
 	}
@@ -407668,7 +407733,8 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					parse: async () => {
 						console.log("Loading file \"" + filename + "\"...");
 						const fileItems = {};
-						bindItemInfoLuaContext(lua.ctx, fileItems, userCharpage);
+						const stagingState = { current: fileItems };
+						bindItemInfoLuaContext(lua.ctx, stagingState, userCharpage);
 						let mounted = false;
 						try {
 							try {
@@ -407677,8 +407743,10 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							lua.mountFile(filename, buffer);
 							mounted = true;
 							await lua.doFile(filename);
-							lua.doStringSync(MAIN_ITEM_LUA);
+							const hasDirectRegistrations = Object.keys(fileItems).length > 0;
+							lua.doStringSync(hasDirectRegistrations ? MAIN_ITEM_ALLOW_NO_TBL_LUA : MAIN_ITEM_LUA);
 						} finally {
+							stagingState.current = null;
 							if (mounted) try {
 								lua.unmountFile(filename);
 							} catch (_e) {}
@@ -407747,6 +407815,8 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					parserVersion: ITEM_INFO_PARSER_VERSION,
 					parse: async () => {
 						const combinedItems = {};
+						const stagingState = { current: null };
+						bindItemInfoLuaContext(lua.ctx, stagingState, userCharpage, combinedItems);
 						let anySucceeded = false;
 						try {
 							try {
@@ -407756,7 +407826,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 								const { path, buffer } = loadedEntries[i];
 								console.log("Loading file \"" + path + "\"...");
 								const fileItems = {};
-								bindItemInfoLuaContext(lua.ctx, fileItems, userCharpage);
+								stagingState.current = fileItems;
 								let mounted = false;
 								try {
 									try {
@@ -407765,8 +407835,16 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 									lua.mountFile(path, buffer);
 									mounted = true;
 									await lua.doFile(path);
-									lua.doStringSync(MAIN_ITEM_LUA);
-									for (const [itemId, item] of Object.entries(fileItems)) if (!Object.prototype.hasOwnProperty.call(combinedItems, itemId)) combinedItems[itemId] = item;
+									const hasDirectRegistrations = Object.keys(fileItems).length > 0;
+									lua.doStringSync(hasDirectRegistrations ? MAIN_ITEM_ALLOW_NO_TBL_LUA : MAIN_ITEM_LUA);
+									const newlyCommittedDirectIds = [];
+									for (const [itemId, item] of Object.entries(fileItems)) if (!Object.prototype.hasOwnProperty.call(combinedItems, itemId)) {
+										combinedItems[itemId] = item;
+										if (hasDirectRegistrations && /^\d+$/.test(itemId)) newlyCommittedDirectIds.push(itemId);
+									}
+									if (newlyCommittedDirectIds.length > 0) try {
+										lua.doStringSync(newlyCommittedDirectIds.map((id) => `_roItemInfoProcessed[${id}] = true`).join("\n"));
+									} catch (_e) {}
 									anySucceeded = true;
 								} catch (error) {
 									console.error("[loadItemInfo] Error loading " + path + ": ", error);
@@ -407774,6 +407852,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 										lua.doStringSync(RESTORE_TBL_LUA);
 									} catch (_e) {}
 								} finally {
+									stagingState.current = null;
 									if (mounted) try {
 										lua.unmountFile(path);
 									} catch (_e) {}
@@ -407781,8 +407860,9 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 							}
 							if (!anySucceeded) throw new Error("All custom itemInfo files failed to parse");
 						} finally {
+							stagingState.current = null;
 							try {
-								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTbl = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil; _roSavedTblRef = nil; _roSavedTblEntries = nil");
 							} catch (_e) {}
 						}
 						return combinedItems;
@@ -408665,7 +408745,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 		loadEnchantListFile
 	};
 }
-var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, SNAPSHOT_TBL_LUA, RESTORE_TBL_LUA, defaultItems;
+var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, MAIN_ITEM_ALLOW_NO_TBL_LUA, SNAPSHOT_TBL_LUA, RESTORE_TBL_LUA, defaultItems;
 var init_ItemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
@@ -408673,71 +408753,36 @@ var init_ItemDatabase = __esmMin((() => {
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
-	ITEM_INFO_PARSER_VERSION = 5;
-	MAIN_ITEM_LUA = `
-	function main_item()
-		if type(tbl) ~= "table" then
-			error("tbl not defined")
-		end
-		local _fileProcessed = {}
-		for ItemID, DESC in pairs(tbl) do
-			if not _roItemInfoProcessed[ItemID] and not _fileProcessed[ItemID] and DESC.identifiedDescriptionName and #DESC.identifiedDescriptionName > 0 then
-				_fileProcessed[ItemID] = true
-				result, msg = AddItem(ItemID, DESC.unidentifiedDisplayName, DESC.unidentifiedResourceName, DESC.identifiedDisplayName, DESC.identifiedResourceName, DESC.slotCount, DESC.ClassNum)
-				if not result then
-					error(msg or "AddItem failed")
-				end
-				for k, v in pairs(DESC.unidentifiedDescriptionName) do
-					result, msg = AddItemUnidentifiedDesc(ItemID, v)
-					if not result then
-						error(msg or "AddItemUnidentifiedDesc failed")
-					end
-				end
-				for k, v in pairs(DESC.identifiedDescriptionName) do
-					result, msg = AddItemIdentifiedDesc(ItemID, v)
-					if not result then
-						error(msg or "AddItemIdentifiedDesc failed")
-					end
-				end
-				if nil ~= DESC.EffectID then
-					result, msg = AddItemEffectInfo(ItemID, DESC.EffectID)
-					if not result then
-						error(msg or "AddItemEffectInfo failed")
-					end
-				end
-				if nil ~= DESC.costume then
-					result, msg = AddItemIsCostume(ItemID, DESC.costume)
-					if not result then
-						error(msg or "AddItemIsCostume failed")
-					end
-				end
-				if nil ~= DESC.PackageID then
-					result, msg = AddItemPackageID(ItemID, DESC.PackageID)
-					if not result then
-						error(msg or "AddItemPackageID failed")
-					end
-				end
-			end
-		end
-		for ItemID, _ in pairs(_fileProcessed) do
-			_roItemInfoProcessed[ItemID] = true
-		end
-		return true, "good"
-	end
-	main_item()
-`;
+	ITEM_INFO_PARSER_VERSION = 9;
+	MAIN_ITEM_LUA = buildMainItemLua(false);
+	MAIN_ITEM_ALLOW_NO_TBL_LUA = buildMainItemLua(true);
 	SNAPSHOT_TBL_LUA = `
-	_roSavedTbl = nil
+	_roSavedTblRef = nil
+	_roSavedTblEntries = nil
 	if type(tbl) == "table" then
-		_roSavedTbl = {}
+		_roSavedTblRef = tbl
+		_roSavedTblEntries = {}
 		for k, v in pairs(tbl) do
-			_roSavedTbl[k] = v
+			_roSavedTblEntries[k] = v
 		end
 	end
 `;
 	RESTORE_TBL_LUA = `
-	tbl = _roSavedTbl
-	_roSavedTbl = nil
+	if _roSavedTblRef ~= nil then
+		for k in pairs(_roSavedTblRef) do
+			if _roSavedTblEntries[k] == nil then
+				_roSavedTblRef[k] = nil
+			end
+		end
+		for k, v in pairs(_roSavedTblEntries) do
+			_roSavedTblRef[k] = v
+		end
+		tbl = _roSavedTblRef
+	else
+		tbl = nil
+	end
+	_roSavedTblRef = nil
+	_roSavedTblEntries = nil
 `;
 	defaultItems = Object.fromEntries(Object.entries(ItemTable_default).map(([id, item]) => [id, { ...item }]));
 }));
@@ -440917,7 +440962,7 @@ var init_VendingShop = __esmMin((() => {
 				if (e.target.closest(".item")) onItemOut$8(root);
 			});
 			content.addEventListener("dragstart", (e) => {
-				if (e.target.closest(".item"));
+				e.target.closest(".item");
 			});
 			content.addEventListener("dragend", (e) => {
 				if (e.target.closest(".item")) onItemDragEnd$5();
@@ -469775,7 +469820,7 @@ var init_spark_md5_min = __esmMin((() => {
 			for (; i < x.length; i += 1) x[i] = rhex(x[i]);
 			return x.join("");
 		}
-		if (hex(md51("hello")) !== "5d41402abc4b2a76b9719d911017c592");
+		hex(md51("hello"));
 		if (typeof ArrayBuffer !== "undefined" && !ArrayBuffer.prototype.slice) (function() {
 			function clamp(val, length) {
 				val = val | 0 || 0;

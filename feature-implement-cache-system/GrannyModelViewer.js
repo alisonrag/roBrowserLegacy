@@ -191686,20 +191686,30 @@ var init_ResourceCache = __esmMin((() => {
 		* Compute the expiration timestamp (ms since epoch) from HTTP headers,
 		* accounting for response age via HTTP `Age` and `Date` headers (RFC 9111).
 		*
+		* On CORS responses (`isCors = true`), browsers expose `Cache-Control` by default
+		* while hiding `Age` and `Date` unless listed in `Access-Control-Expose-Headers`.
+		* When both are absent on a CORS `max-age` response, the response's age is unknown,
+		* so we return `null` rather than granting a fresh full `max-age` window in IndexedDB.
+		*
 		* @param {string|null|undefined} cacheControlHeader
 		* @param {string|null|undefined} expiresHeader
 		* @param {number} [now=Date.now()]
 		* @param {string|number|null|undefined} [ageHeader=null]
 		* @param {string|null|undefined} [dateHeader=null]
+		* @param {boolean} [isCors=false]
 		* @returns {number|null}
 		*/
-		static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now(), ageHeader = null, dateHeader = null) {
+		static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now(), ageHeader = null, dateHeader = null, isCors = false) {
 			const cc = ResourceCache.parseCacheControl(cacheControlHeader);
 			if (cc.noStore || cc.noCache) return null;
+			let hasValidAge = false;
 			let ageSeconds = 0;
 			if (ageHeader !== null && ageHeader !== void 0 && ageHeader !== "") {
 				const parsedAge = parseInt(String(ageHeader).trim(), 10);
-				if (!Number.isNaN(parsedAge) && parsedAge > 0) ageSeconds = parsedAge;
+				if (!Number.isNaN(parsedAge) && parsedAge >= 0) {
+					ageSeconds = parsedAge;
+					hasValidAge = true;
+				}
 			}
 			let dateMs = NaN;
 			if (dateHeader && typeof dateHeader === "string") {
@@ -191709,7 +191719,10 @@ var init_ResourceCache = __esmMin((() => {
 					if (apparentAgeSeconds > ageSeconds) ageSeconds = apparentAgeSeconds;
 				}
 			}
-			if (cc.maxAge !== null) return now + Math.max(0, (cc.maxAge - ageSeconds) * 1e3);
+			if (cc.maxAge !== null) {
+				if (isCors && !hasValidAge && Number.isNaN(dateMs)) return null;
+				return now + Math.max(0, (cc.maxAge - ageSeconds) * 1e3);
+			}
 			if (expiresHeader && typeof expiresHeader === "string") {
 				const parsedExpires = Date.parse(expiresHeader);
 				if (!Number.isNaN(parsedExpires)) {
@@ -191912,7 +191925,7 @@ var init_ResourceCache = __esmMin((() => {
 				if (!db) return false;
 				const now = typeof metadata.cachedAt === "number" ? metadata.cachedAt : Date.now();
 				const cc = ResourceCache.parseCacheControl(metadata.cacheControl);
-				const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now, metadata.age, metadata.date);
+				const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now, metadata.age, metadata.date, Boolean(metadata.isCors));
 				let hash = typeof metadata.hash === "string" ? metadata.hash : null;
 				if (!hash && ResourceCache.computeSha256) hash = await computeSha256Hash(buffer);
 				const record = {
@@ -192009,7 +192022,7 @@ var init_ResourceCache = __esmMin((() => {
 						}
 						return;
 					}
-					const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now, metadata.age, metadata.date);
+					const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now, metadata.age, metadata.date, Boolean(metadata.isCors));
 					const updated = {
 						...existing,
 						etag: typeof metadata.etag === "string" && metadata.etag.trim() ? metadata.etag.trim() : existing.etag,
@@ -192338,27 +192351,47 @@ function extractFetchHeaders(headers) {
 	};
 }
 /**
+* Determine whether a target URL is cross-origin relative to the current execution context.
+*
+* @param {string} url
+* @returns {boolean}
+*/
+function isCrossOriginUrl(url) {
+	try {
+		const base = typeof self !== "undefined" && self.location && self.location.href ? self.location.href : void 0;
+		if (!base) return false;
+		const current = new URL(base);
+		if (current.origin === "null") return false;
+		return new URL(url, base).origin !== current.origin;
+	} catch (_e) {
+		return false;
+	}
+}
+/**
 * Perform an HTTP GET request using Fetch API (with XHR fallback),
 * supporting conditional If-None-Match requests and HTTP 304 responses.
 *
 * @param {string} url
 * @param {string|null} etag
-* @returns {Promise<{status: number, buffer: ArrayBuffer|null, headers: object}>}
+* @returns {Promise<{status: number, buffer: ArrayBuffer|null, headers: object, isCors: boolean}>}
 */
 function fetchRemoteResource(url, etag) {
 	if (typeof fetch !== "undefined") return fetch(url, etag ? { headers: { "If-None-Match": etag } } : void 0).then((response) => {
 		const headers = extractFetchHeaders(response.headers);
+		const isCors = typeof response.type === "string" ? response.type === "cors" : isCrossOriginUrl(response.url || url);
 		if (response.status === 304) return {
 			status: 304,
 			buffer: null,
-			headers
+			headers,
+			isCors
 		};
 		if (!response.ok) throw new Error("HTTP " + response.status);
 		if (headers.contentType.indexOf("text/html") !== -1) throw new Error("Received HTML instead of binary data (likely 404 page)");
 		return response.arrayBuffer().then((buffer) => ({
 			status: response.status,
 			buffer,
-			headers
+			headers,
+			isCors
 		}));
 	});
 	return new Promise((resolve, reject) => {
@@ -192376,10 +192409,12 @@ function fetchRemoteResource(url, etag) {
 				date: xhr.getResponseHeader("Date"),
 				contentType: xhr.getResponseHeader("Content-Type") || ""
 			};
+			const isCors = isCrossOriginUrl(xhr.responseURL || url);
 			if (xhr.status === 304) resolve({
 				status: 304,
 				buffer: null,
-				headers
+				headers,
+				isCors
 			});
 			else if (xhr.status === 200) {
 				if (headers.contentType.indexOf("text/html") !== -1) {
@@ -192389,7 +192424,8 @@ function fetchRemoteResource(url, etag) {
 				resolve({
 					status: 200,
 					buffer: xhr.response,
-					headers
+					headers,
+					isCors
 				});
 			} else reject(/* @__PURE__ */ new Error("HTTP " + xhr.status));
 		};
@@ -192681,7 +192717,8 @@ var init_FileManager = __esmMin((() => {
 						expires: response.headers.expires,
 						lastModified: response.headers.lastModified,
 						age: response.headers.age,
-						date: response.headers.date
+						date: response.headers.date,
+						isCors: response.isCors
 					}, namespace);
 					return { buffer: cachedEntry.data };
 				}
@@ -192702,6 +192739,7 @@ var init_FileManager = __esmMin((() => {
 					lastModified: response.headers.lastModified,
 					age: response.headers.age,
 					date: response.headers.date,
+					isCors: response.isCors,
 					source: "remote"
 				}, namespace);
 				else FileSystem.saveFile(filename, response.buffer);
@@ -392896,7 +392934,7 @@ var init_EffectTable = __esmMin((() => {
 }));
 // src/DB/Bootstrap/DBLoadPlan.js
 function createDBLoadPlan(DB, context) {
-	const { mergeAchievements, Configs, Ez2streffect, mergeAccessoryNames, legacyItemRows, setJokeRow, setLegacyMapMusic, setLegacyMapName, setMapAlias, mergeMonsterNames, MsgEmotionCSV, MsgStringTable, setMsgStringTable, mergeSkillIds, NaviLinkDistanceTable, NaviLinkTable, NaviMapTable, NaviMobTable, NaviNpcDistanceTable, NaviNpcTable, Network, PACKET, PACKETVER, PrivateAirship, ExternalSettings, loadExternalSettings, mergeRandomOptions, ReputeGroup, ReputeInfo, mergeRobeNames, setScreamRow, parseBuyingStoreItem, fillNaviTable, getSystemAliases, loadAttendanceFile, loadBSONFile, loadCSV, loadCashShopBanner, loadEnchantListFile, loadFontFromClient, loadHatEffectInfo, loadItemDBTable, loadItemInfo, loadItemReformFile, loadLaphineSysFile, loadLaphineUpgFile, loadLuaTable, loadLuaValue, loadMapTbl, loadMoveInfoTable, loadPetEvolution, loadPetInfo, loadPrivateAirship, loadQuestInfo, loadSignBoardData, loadSignBoardList, loadSkillInfoList, loadSkillTreeView, loadStateIconInfo, loadTable, loadTitleTable, loadTownInfoFile, loadWeaponTable, loadWorldMapInfo, loadXMLFile, mergeEz2Effects, mergeMapSkyData, ownerNames, parseFogEntry, parseIndoorEntry, parseQuestEntry, parseLegacySkillDescription, setPetTalkTable, setSkillDescription, tryLoadLuaAliases, getUserCharpage, userCharpage } = context;
+	const { mergeAchievements, Configs, Ez2streffect, mergeAccessoryNames, legacyItemRows, setJokeRow, setLegacyMapMusic, setLegacyMapName, setMapAlias, mergeMonsterNames, MsgEmotionCSV, MsgStringTable, setMsgStringTable, mergeSkillIds, NaviLinkDistanceTable, NaviLinkTable, NaviMapTable, NaviMobTable, NaviNpcDistanceTable, NaviNpcTable, Network, PACKET, PACKETVER, PrivateAirship, ExternalSettings, loadExternalSettings, mergeRandomOptions, ReputeGroup, ReputeInfo, mergeRobeNames, setScreamRow, parseBuyingStoreItem, fillNaviTable, getSystemAliases, loadAttendanceFile, loadBSONFile, loadCSV, loadCashShopBanner, loadEnchantListFile, loadFontFromClient, loadHatEffectInfo, loadItemDBTable, loadItemInfo, loadItemInfoList, loadItemReformFile, loadLaphineSysFile, loadLaphineUpgFile, loadLuaTable, loadLuaValue, loadMapTbl, loadMoveInfoTable, loadPetEvolution, loadPetInfo, loadPrivateAirship, loadQuestInfo, loadSignBoardData, loadSignBoardList, loadSkillInfoList, loadSkillTreeView, loadStateIconInfo, loadTable, loadTitleTable, loadTownInfoFile, loadWeaponTable, loadWorldMapInfo, loadXMLFile, mergeEz2Effects, mergeMapSkyData, ownerNames, parseFogEntry, parseIndoorEntry, parseQuestEntry, parseLegacySkillDescription, setPetTalkTable, setSkillDescription, tryLoadLuaAliases, getUserCharpage, userCharpage } = context;
 	const resolveUserCharpage = getUserCharpage ?? userCharpage;
 	function loadLazy(onLoad) {
 		loadFontFromClient("System/Font/");
@@ -392924,7 +392962,8 @@ function createDBLoadPlan(DB, context) {
 			const customII = Configs.get("customItemInfo", []);
 			if (Array.isArray(customII) && customII.length > 0) {
 				iteminfoNames = iteminfoNames.concat(customII);
-				tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad(), true);
+				if (typeof loadItemInfoList === "function") loadItemInfoList(iteminfoNames, null, onLoad());
+				else tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad(), true);
 			} else {
 				iteminfoNames = iteminfoNames.concat(getSystemAliases("System/itemInfo.lub"));
 				tryLoadLuaAliases(loadItemInfo, iteminfoNames, null, onLoad());
@@ -392952,7 +392991,11 @@ function createDBLoadPlan(DB, context) {
 				}, null, false);
 			} else loadLuaTable([DB.LUA_PATH + "datainfo/npcidentity.lub", DB.LUA_PATH + "datainfo/jobname.lub"], "JobNameTable", mergeMonsterNames, onLoad(), null, false);
 			loadLuaTable([DB.LUA_PATH + "datainfo/enumvar.lub", DB.LUA_PATH + "datainfo/addrandomoptionnametable.lub"], "NameTable_VAR", mergeRandomOptions, onLoad());
-			loadItemDBTable(DB.LUA_PATH + "ItemDBNameTbl.lub", null, onLoad());
+			const onItemDBEnd = onLoad();
+			loadItemDBTable(DB.LUA_PATH + "ItemDBNameTbl.lub", null, () => {
+				if (PACKETVER.value >= 20200916) loadItemReformFile(DB.LUA_PATH + "ItemReform/ItemReformSystem.lub", null, onItemDBEnd);
+				else onItemDBEnd();
+			});
 			loadWeaponTable(DB.LUA_PATH + "datainfo/weapontable.lub", null, onLoad());
 			if (PACKETVER.value >= 20170208) loadTitleTable(DB.LUA_PATH + "datainfo/titletable.lub", null, onLoad());
 			const onSkillEnd = onLoad();
@@ -393009,7 +393052,6 @@ function createDBLoadPlan(DB, context) {
 			if (PACKETVER.value >= 20150507) loadHatEffectInfo(DB.LUA_PATH, onLoad());
 			if (PACKETVER.value >= 20160601) loadLaphineSysFile(DB.LUA_PATH + "datainfo/lapineddukddakbox.lub", null, onLoad());
 			if (PACKETVER.value >= 20170726) loadLaphineUpgFile(DB.LUA_PATH + "datainfo/lapineupgradebox.lub", null, onLoad());
-			if (PACKETVER.value >= 20200916) loadItemReformFile(DB.LUA_PATH + "ItemReform/ItemReformSystem.lub", null, onLoad());
 			if (PACKETVER.value >= 20211103) loadEnchantListFile(DB.LUA_PATH + "Enchant/EnchantList", onLoad());
 			if (Configs.get("enableMapName")) tryLoadLuaAliases(loadMapTbl, getSystemAliases("System/mapInfo.lub"), null, onLoad());
 			const onSignBoardEnd = onLoad();
@@ -407453,6 +407495,10 @@ var init_ItemRandomOptionTable = __esmMin((() => {
 	};
 }));
 // src/DB/Items/ItemDatabase.js
+function normalizeItemInfoPath(filename) {
+	if (filename.indexOf("System/") !== 0 && filename.indexOf("SystemEN/") !== 0 && filename.indexOf("System\\") !== 0 && filename.indexOf("SystemEN\\") !== 0) return "System/" + filename;
+	return filename;
+}
 function clearTable(table) {
 	for (const key of Object.keys(table)) delete table[key];
 	if (Array.isArray(table)) table.length = 0;
@@ -407501,6 +407547,54 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			EnchantListTable
 		]) clearTable(table);
 	}
+	function bindItemInfoLuaContext(ctx, targetItems, userCharpage) {
+		ctx.AddItem = (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
+			targetItems[ItemID] = {
+				unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
+				unidentifiedResourceName: userStringDecoder.decode(unidentifiedResourceName),
+				identifiedDisplayName: userStringDecoder.decode(identifiedDisplayName, userCharpage),
+				identifiedResourceName: userStringDecoder.decode(identifiedResourceName),
+				unidentifiedDescriptionName: [],
+				identifiedDescriptionName: [],
+				EffectID: null,
+				costume: null,
+				PackageID: null,
+				slotCount,
+				ClassNum
+			};
+			return 1;
+		};
+		ctx.AddItemUnidentifiedDesc = (ItemID, v) => {
+			targetItems[ItemID].unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+			return 1;
+		};
+		ctx.AddItemIdentifiedDesc = (ItemID, v) => {
+			targetItems[ItemID].identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
+			return 1;
+		};
+		ctx.AddItemEffectInfo = (ItemID, EffectID) => {
+			targetItems[ItemID].EffectID = EffectID;
+			return 1;
+		};
+		ctx.AddItemIsCostume = (ItemID, costume) => {
+			targetItems[ItemID].costume = costume;
+			return 1;
+		};
+		ctx.AddItemPackageID = (ItemID, PackageID) => {
+			targetItems[ItemID].PackageID = PackageID;
+			return 1;
+		};
+	}
+	function applyParsedItemMap(parsedItems) {
+		if (parsedItems && typeof parsedItems === "object") for (const [itemId, item] of Object.entries(parsedItems)) {
+			if (processedItemIds.has(itemId)) continue;
+			processedItemIds.add(itemId);
+			ItemTable_default[itemId] = {
+				...typeof ItemTable_default[itemId] === "object" && ItemTable_default[itemId],
+				...item
+			};
+		}
+	}
 	function loadItemInfo(filename, callback, onEnd) {
 		new Promise((resolve, reject) => {
 			Client.loadFile(filename, resolve, reject);
@@ -407520,120 +407614,29 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					parse: async () => {
 						console.log("Loading file \"" + filename + "\"...");
 						const fileItems = {};
-						const ctx = lua.ctx;
-						ctx.AddItem = (ItemID, unidentifiedDisplayName, unidentifiedResourceName, identifiedDisplayName, identifiedResourceName, slotCount, ClassNum) => {
-							fileItems[ItemID] = {
-								unidentifiedDisplayName: userStringDecoder.decode(unidentifiedDisplayName, userCharpage),
-								unidentifiedResourceName: userStringDecoder.decode(unidentifiedResourceName),
-								identifiedDisplayName: userStringDecoder.decode(identifiedDisplayName, userCharpage),
-								identifiedResourceName: userStringDecoder.decode(identifiedResourceName),
-								unidentifiedDescriptionName: [],
-								identifiedDescriptionName: [],
-								EffectID: null,
-								costume: null,
-								PackageID: null,
-								slotCount,
-								ClassNum
-							};
-							return 1;
-						};
-						ctx.AddItemUnidentifiedDesc = (ItemID, v) => {
-							fileItems[ItemID].unidentifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
-							return 1;
-						};
-						ctx.AddItemIdentifiedDesc = (ItemID, v) => {
-							fileItems[ItemID].identifiedDescriptionName.push(userStringDecoder.decode(v, userCharpage));
-							return 1;
-						};
-						ctx.AddItemEffectInfo = (ItemID, EffectID) => {
-							fileItems[ItemID].EffectID = EffectID;
-							return 1;
-						};
-						ctx.AddItemIsCostume = (ItemID, costume) => {
-							fileItems[ItemID].costume = costume;
-							return 1;
-						};
-						ctx.AddItemPackageID = (ItemID, PackageID) => {
-							fileItems[ItemID].PackageID = PackageID;
-							return 1;
-						};
+						bindItemInfoLuaContext(lua.ctx, fileItems, userCharpage);
 						let mounted = false;
 						try {
 							try {
-								lua.doStringSync("tbl = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = {}");
 							} catch (_e) {}
 							lua.mountFile(filename, buffer);
 							mounted = true;
 							await lua.doFile(filename);
-							lua.doStringSync(`
-									function main_item()
-										if type(tbl) ~= "table" then
-											error("tbl not defined")
-										end
-										local _fileProcessed = {}
-										for ItemID, DESC in pairs(tbl) do
-											if not _fileProcessed[ItemID] and #DESC.identifiedDescriptionName > 0 then
-												_fileProcessed[ItemID] = true
-												result, msg = AddItem(ItemID, DESC.unidentifiedDisplayName, DESC.unidentifiedResourceName, DESC.identifiedDisplayName, DESC.identifiedResourceName, DESC.slotCount, DESC.ClassNum)
-												if not result then
-													error(msg or "AddItem failed")
-												end
-												for k, v in pairs(DESC.unidentifiedDescriptionName) do
-													result, msg = AddItemUnidentifiedDesc(ItemID, v)
-													if not result then
-														error(msg or "AddItemUnidentifiedDesc failed")
-													end
-												end
-												for k, v in pairs(DESC.identifiedDescriptionName) do
-													result, msg = AddItemIdentifiedDesc(ItemID, v)
-													if not result then
-														error(msg or "AddItemIdentifiedDesc failed")
-													end
-												end
-												if nil ~= DESC.EffectID then
-													result, msg = AddItemEffectInfo(ItemID, DESC.EffectID)
-													if not result then
-														error(msg or "AddItemEffectInfo failed")
-													end
-												end
-												if nil ~= DESC.costume then
-													result, msg = AddItemIsCostume(ItemID, DESC.costume)
-													if not result then
-														error(msg or "AddItemIsCostume failed")
-													end
-												end
-												if nil ~= DESC.PackageID then
-													result, msg = AddItemPackageID(ItemID, DESC.PackageID)
-													if not result then
-														error(msg or "AddItemPackageID failed")
-													end
-												end
-											end
-										end
-										return true, "good"
-									end
-									main_item()
-								`);
+							lua.doStringSync(MAIN_ITEM_LUA);
 						} finally {
 							if (mounted) try {
 								lua.unmountFile(filename);
 							} catch (_e) {}
 							try {
-								lua.doStringSync("tbl = nil");
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil");
 							} catch (_e) {}
 						}
 						return fileItems;
 					}
 				});
 				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
-				if (parsedItems && typeof parsedItems === "object") for (const [itemId, item] of Object.entries(parsedItems)) {
-					if (processedItemIds.has(itemId)) continue;
-					processedItemIds.add(itemId);
-					ItemTable_default[itemId] = {
-						...typeof ItemTable_default[itemId] === "object" && ItemTable_default[itemId],
-						...item
-					};
-				}
+				applyParsedItemMap(parsedItems);
 				wasSuccessful = true;
 			} catch (error) {
 				console.error("[loadItemInfo] Error: ", error);
@@ -407642,6 +407645,92 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			}
 		}).catch((_error) => {
 			if (typeof onEnd === "function") onEnd(false);
+		});
+	}
+	/**
+	* Load an ordered list of custom item-info Lua files as a single cacheable unit,
+	* preserving shared Lua `tbl` state and first-file-wins precedence across the list.
+	*
+	* @param {string[]} files
+	* @param {Function|null} _callback
+	* @param {Function} [onEnd]
+	*/
+	function loadItemInfoList(files, _callback, onEnd) {
+		if (!Array.isArray(files) || files.length === 0) {
+			if (typeof onEnd === "function") onEnd();
+			return;
+		}
+		const normalizedFiles = files.map(normalizeItemInfoPath);
+		Promise.all(normalizedFiles.map((path) => new Promise((resolve) => {
+			Client.loadFile(path, (file) => {
+				const buffer = file instanceof ArrayBuffer ? new Uint8Array(file) : file;
+				resolve({
+					path,
+					buffer: buffer && buffer.byteLength > 0 ? buffer : null
+				});
+			}, () => resolve({
+				path,
+				buffer: null
+			}));
+		}))).then(async (entries) => {
+			const loadedEntries = entries.filter((entry) => entry.buffer);
+			if (loadedEntries.length === 0) {
+				console.error(`[tryLoadLuaAliases] ERROR: All ${normalizedFiles.length} tryes to find ${normalizedFiles[0]} failed. Verify your ${normalizedFiles[0]} filename.`);
+				return;
+			}
+			const userCharpage = resolveUserCharpage();
+			const sourceKey = entries.map((entry) => entry.buffer ? entry.path : entry.path + "#missing");
+			const buffers = loadedEntries.map((entry) => entry.buffer);
+			try {
+				const { data: parsedItems, fromCache } = await ParsedTableCache.getOrParseLua({
+					lua,
+					tableId: "itemInfo",
+					sourceKey,
+					buffers,
+					charpage: userCharpage,
+					parserVersion: ITEM_INFO_PARSER_VERSION,
+					parse: async () => {
+						const combinedItems = {};
+						bindItemInfoLuaContext(lua.ctx, combinedItems, userCharpage);
+						let anySucceeded = false;
+						try {
+							try {
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = {}");
+							} catch (_e) {}
+							for (let i = 0; i < loadedEntries.length; ++i) {
+								const { path, buffer } = loadedEntries[i];
+								console.log("Loading file \"" + path + "\"...");
+								let mounted = false;
+								try {
+									lua.mountFile(path, buffer);
+									mounted = true;
+									await lua.doFile(path);
+									lua.doStringSync(MAIN_ITEM_LUA);
+									anySucceeded = true;
+								} catch (error) {
+									console.error("[loadItemInfo] Error loading " + path + ": ", error);
+								} finally {
+									if (mounted) try {
+										lua.unmountFile(path);
+									} catch (_e) {}
+								}
+							}
+							if (!anySucceeded) throw new Error("All custom itemInfo files failed to parse");
+						} finally {
+							try {
+								lua.doStringSync("tbl = nil; _roItemInfoProcessed = nil");
+							} catch (_e) {}
+						}
+						return combinedItems;
+					}
+				});
+				if (fromCache) console.log("Loaded \"" + loadedEntries.map((e) => e.path).join(", ") + "\" from parsed cache.");
+				applyParsedItemMap(parsedItems);
+			} catch (error) {
+				console.error("[loadItemInfo] Error: ", error);
+			}
+		}).finally(() => {
+			if (typeof onEnd === "function") onEnd();
 		});
 	}
 	function loadLaphineSysFile(filename, callback, onEnd) {
@@ -407795,6 +407884,17 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 			}
 		}, onEnd);
 	}
+	function refreshItemReformIds() {
+		for (const info of Object.values(ItemReformTable.ReformInfo)) {
+			if (!info || typeof info !== "object") continue;
+			if (info.BaseItem && info.BaseItemId === void 0) info.BaseItemId = DB.getItemIdfromBase(info.BaseItem);
+			if (info.ResultItem && info.ResultItemId === void 0) info.ResultItemId = DB.getItemIdfromBase(info.ResultItem);
+			if (Array.isArray(info.Materials)) for (let i = 0; i < info.Materials.length; ++i) {
+				const mat = info.Materials[i];
+				if (mat && mat.Material && mat.MaterialItemID === void 0) mat.MaterialItemID = DB.getItemIdfromBase(mat.Material);
+			}
+		}
+	}
 	function loadItemDBTable(filename, callback, onEnd) {
 		Client.loadFile(filename, async function(file) {
 			try {
@@ -407837,11 +407937,14 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 					}
 				});
 				if (fromCache) console.log("Loaded \"" + filename + "\" from parsed cache.");
-				if (parsed) Object.assign(ItemDBNameTbl, parsed);
+				if (parsed) {
+					Object.assign(ItemDBNameTbl, parsed);
+					refreshItemReformIds();
+				}
 			} catch (error) {
 				console.error("[loadItemDBTable] Error: ", error);
 			} finally {
-				onEnd();
+				if (typeof onEnd === "function") onEnd();
 			}
 		}, onEnd);
 	}
@@ -408490,6 +408593,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 		buyingStoreItemList,
 		parseBuyingStoreItem,
 		loadItemInfo,
+		loadItemInfoList,
 		loadLaphineSysFile,
 		loadLaphineUpgFile,
 		loadItemDBTable,
@@ -408497,7 +408601,7 @@ function createItemDatabase(DB, getUserCharpage, MsgStringTable) {
 		loadEnchantListFile
 	};
 }
-var ITEM_INFO_PARSER_VERSION, defaultItems;
+var ITEM_INFO_PARSER_VERSION, MAIN_ITEM_LUA, defaultItems;
 var init_ItemDatabase = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaRuntime();
@@ -408505,7 +408609,55 @@ var init_ItemDatabase = __esmMin((() => {
 	init_ItemTable();
 	init_ItemRandomOptionTable();
 	init_Client();
-	ITEM_INFO_PARSER_VERSION = 1;
+	ITEM_INFO_PARSER_VERSION = 2;
+	MAIN_ITEM_LUA = `
+	function main_item()
+		if type(tbl) ~= "table" then
+			error("tbl not defined")
+		end
+		for ItemID, DESC in pairs(tbl) do
+			if not _roItemInfoProcessed[ItemID] and DESC.identifiedDescriptionName and #DESC.identifiedDescriptionName > 0 then
+				_roItemInfoProcessed[ItemID] = true
+				result, msg = AddItem(ItemID, DESC.unidentifiedDisplayName, DESC.unidentifiedResourceName, DESC.identifiedDisplayName, DESC.identifiedResourceName, DESC.slotCount, DESC.ClassNum)
+				if not result then
+					error(msg or "AddItem failed")
+				end
+				for k, v in pairs(DESC.unidentifiedDescriptionName) do
+					result, msg = AddItemUnidentifiedDesc(ItemID, v)
+					if not result then
+						error(msg or "AddItemUnidentifiedDesc failed")
+					end
+				end
+				for k, v in pairs(DESC.identifiedDescriptionName) do
+					result, msg = AddItemIdentifiedDesc(ItemID, v)
+					if not result then
+						error(msg or "AddItemIdentifiedDesc failed")
+					end
+				end
+				if nil ~= DESC.EffectID then
+					result, msg = AddItemEffectInfo(ItemID, DESC.EffectID)
+					if not result then
+						error(msg or "AddItemEffectInfo failed")
+					end
+				end
+				if nil ~= DESC.costume then
+					result, msg = AddItemIsCostume(ItemID, DESC.costume)
+					if not result then
+						error(msg or "AddItemIsCostume failed")
+					end
+				end
+				if nil ~= DESC.PackageID then
+					result, msg = AddItemPackageID(ItemID, DESC.PackageID)
+					if not result then
+						error(msg or "AddItemPackageID failed")
+					end
+				end
+			end
+		end
+		return true, "good"
+	end
+	main_item()
+`;
 	defaultItems = Object.fromEntries(Object.entries(ItemTable_default).map(([id, item]) => [id, { ...item }]));
 }));
 // src/DB/Monsters/MonsterNameTable.js
@@ -426819,7 +426971,7 @@ function createDBServices(DB) {
 	const systemDatabase = createSystemDatabase(DB, getUserCharpage);
 	const { loadAttendanceFile, loadTitleTable, loadQuestInfo, parseQuestEntry, loadCashShopBanner } = systemDatabase;
 	const itemDatabase = createItemDatabase(DB, getUserCharpage, MsgStringTable);
-	const { parseBuyingStoreItem, loadItemInfo, loadLaphineSysFile, loadLaphineUpgFile, loadItemDBTable, loadItemReformFile, loadEnchantListFile } = itemDatabase;
+	const { parseBuyingStoreItem, loadItemInfo, loadItemInfoList, loadLaphineSysFile, loadLaphineUpgFile, loadItemDBTable, loadItemReformFile, loadEnchantListFile } = itemDatabase;
 	const mapDatabase = createMapDatabase(DB, getUserCharpage);
 	const { loadMapTbl, parseFogEntry, parseIndoorEntry, setMapAlias } = mapDatabase;
 	const ownerNames = createOwnerNameResolver(DB);
@@ -426893,6 +427045,7 @@ function createDBServices(DB) {
 			loadHatEffectInfo,
 			loadItemDBTable,
 			loadItemInfo,
+			loadItemInfoList,
 			loadItemReformFile,
 			loadLaphineSysFile,
 			loadLaphineUpgFile,

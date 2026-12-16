@@ -19709,20 +19709,30 @@ var ResourceCache = class ResourceCache {
 	* Compute the expiration timestamp (ms since epoch) from HTTP headers,
 	* accounting for response age via HTTP `Age` and `Date` headers (RFC 9111).
 	*
+	* On CORS responses (`isCors = true`), browsers expose `Cache-Control` by default
+	* while hiding `Age` and `Date` unless listed in `Access-Control-Expose-Headers`.
+	* When both are absent on a CORS `max-age` response, the response's age is unknown,
+	* so we return `null` rather than granting a fresh full `max-age` window in IndexedDB.
+	*
 	* @param {string|null|undefined} cacheControlHeader
 	* @param {string|null|undefined} expiresHeader
 	* @param {number} [now=Date.now()]
 	* @param {string|number|null|undefined} [ageHeader=null]
 	* @param {string|null|undefined} [dateHeader=null]
+	* @param {boolean} [isCors=false]
 	* @returns {number|null}
 	*/
-	static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now(), ageHeader = null, dateHeader = null) {
+	static computeExpiresAt(cacheControlHeader, expiresHeader, now = Date.now(), ageHeader = null, dateHeader = null, isCors = false) {
 		const cc = ResourceCache.parseCacheControl(cacheControlHeader);
 		if (cc.noStore || cc.noCache) return null;
+		let hasValidAge = false;
 		let ageSeconds = 0;
 		if (ageHeader !== null && ageHeader !== void 0 && ageHeader !== "") {
 			const parsedAge = parseInt(String(ageHeader).trim(), 10);
-			if (!Number.isNaN(parsedAge) && parsedAge > 0) ageSeconds = parsedAge;
+			if (!Number.isNaN(parsedAge) && parsedAge >= 0) {
+				ageSeconds = parsedAge;
+				hasValidAge = true;
+			}
 		}
 		let dateMs = NaN;
 		if (dateHeader && typeof dateHeader === "string") {
@@ -19732,7 +19742,10 @@ var ResourceCache = class ResourceCache {
 				if (apparentAgeSeconds > ageSeconds) ageSeconds = apparentAgeSeconds;
 			}
 		}
-		if (cc.maxAge !== null) return now + Math.max(0, (cc.maxAge - ageSeconds) * 1e3);
+		if (cc.maxAge !== null) {
+			if (isCors && !hasValidAge && Number.isNaN(dateMs)) return null;
+			return now + Math.max(0, (cc.maxAge - ageSeconds) * 1e3);
+		}
 		if (expiresHeader && typeof expiresHeader === "string") {
 			const parsedExpires = Date.parse(expiresHeader);
 			if (!Number.isNaN(parsedExpires)) {
@@ -19935,7 +19948,7 @@ var ResourceCache = class ResourceCache {
 			if (!db) return false;
 			const now = typeof metadata.cachedAt === "number" ? metadata.cachedAt : Date.now();
 			const cc = ResourceCache.parseCacheControl(metadata.cacheControl);
-			const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now, metadata.age, metadata.date);
+			const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(metadata.cacheControl, metadata.expires, now, metadata.age, metadata.date, Boolean(metadata.isCors));
 			let hash = typeof metadata.hash === "string" ? metadata.hash : null;
 			if (!hash && ResourceCache.computeSha256) hash = await computeSha256Hash(buffer);
 			const record = {
@@ -20032,7 +20045,7 @@ var ResourceCache = class ResourceCache {
 					}
 					return;
 				}
-				const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now, metadata.age, metadata.date);
+				const expiresAt = typeof metadata.expiresAt === "number" ? metadata.expiresAt : ResourceCache.computeExpiresAt(cacheControl, metadata.expires, now, metadata.age, metadata.date, Boolean(metadata.isCors));
 				const updated = {
 					...existing,
 					etag: typeof metadata.etag === "string" && metadata.etag.trim() ? metadata.etag.trim() : existing.etag,
@@ -20384,27 +20397,47 @@ function extractFetchHeaders(headers) {
 	};
 }
 /**
+* Determine whether a target URL is cross-origin relative to the current execution context.
+*
+* @param {string} url
+* @returns {boolean}
+*/
+function isCrossOriginUrl(url) {
+	try {
+		const base = typeof self !== "undefined" && self.location && self.location.href ? self.location.href : void 0;
+		if (!base) return false;
+		const current = new URL(base);
+		if (current.origin === "null") return false;
+		return new URL(url, base).origin !== current.origin;
+	} catch (_e) {
+		return false;
+	}
+}
+/**
 * Perform an HTTP GET request using Fetch API (with XHR fallback),
 * supporting conditional If-None-Match requests and HTTP 304 responses.
 *
 * @param {string} url
 * @param {string|null} etag
-* @returns {Promise<{status: number, buffer: ArrayBuffer|null, headers: object}>}
+* @returns {Promise<{status: number, buffer: ArrayBuffer|null, headers: object, isCors: boolean}>}
 */
 function fetchRemoteResource(url, etag) {
 	if (typeof fetch !== "undefined") return fetch(url, etag ? { headers: { "If-None-Match": etag } } : void 0).then((response) => {
 		const headers = extractFetchHeaders(response.headers);
+		const isCors = typeof response.type === "string" ? response.type === "cors" : isCrossOriginUrl(response.url || url);
 		if (response.status === 304) return {
 			status: 304,
 			buffer: null,
-			headers
+			headers,
+			isCors
 		};
 		if (!response.ok) throw new Error("HTTP " + response.status);
 		if (headers.contentType.indexOf("text/html") !== -1) throw new Error("Received HTML instead of binary data (likely 404 page)");
 		return response.arrayBuffer().then((buffer) => ({
 			status: response.status,
 			buffer,
-			headers
+			headers,
+			isCors
 		}));
 	});
 	return new Promise((resolve, reject) => {
@@ -20422,10 +20455,12 @@ function fetchRemoteResource(url, etag) {
 				date: xhr.getResponseHeader("Date"),
 				contentType: xhr.getResponseHeader("Content-Type") || ""
 			};
+			const isCors = isCrossOriginUrl(xhr.responseURL || url);
 			if (xhr.status === 304) resolve({
 				status: 304,
 				buffer: null,
-				headers
+				headers,
+				isCors
 			});
 			else if (xhr.status === 200) {
 				if (headers.contentType.indexOf("text/html") !== -1) {
@@ -20435,7 +20470,8 @@ function fetchRemoteResource(url, etag) {
 				resolve({
 					status: 200,
 					buffer: xhr.response,
-					headers
+					headers,
+					isCors
 				});
 			} else reject(/* @__PURE__ */ new Error("HTTP " + xhr.status));
 		};
@@ -20710,7 +20746,8 @@ var FileManager = class FileManager {
 					expires: response.headers.expires,
 					lastModified: response.headers.lastModified,
 					age: response.headers.age,
-					date: response.headers.date
+					date: response.headers.date,
+					isCors: response.isCors
 				}, namespace);
 				return { buffer: cachedEntry.data };
 			}
@@ -20731,6 +20768,7 @@ var FileManager = class FileManager {
 				lastModified: response.headers.lastModified,
 				age: response.headers.age,
 				date: response.headers.date,
+				isCors: response.isCors,
 				source: "remote"
 			}, namespace);
 			else FileSystem.saveFile(filename, response.buffer);

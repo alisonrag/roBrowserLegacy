@@ -148327,11 +148327,13 @@ var init_SpriteRenderer$1 = __esmMin((() => {
 * Render in 3D mode
 */
 function RenderCanvas3D(isBlendModeOne) {
-	if (!this.image.texture || !this.color[3]) return;
+	if (!this.color[3]) return;
 	if (SpriteBatch.active) {
+		if (!this.image.texture && !(this.image.frame && this.image.spr)) return;
 		RecordCanvas3D.call(this, isBlendModeOne);
 		return;
 	}
+	if (!this.image.texture) return;
 	const uniform = _program$39.uniform;
 	const gl = _gl$4;
 	const use_pal = this.image.palette !== null;
@@ -148407,10 +148409,11 @@ function RecordCanvas3D(isBlendModeOne) {
 					palette = null;
 				}
 			}
-		} else if (texture === null) texture = image.frame.texture;
+		} else if (texture === null && image.frame.width > 0 && image.frame.height > 0) texture = image.frame.texture;
 	}
 	image.frame = null;
 	image.spr = null;
+	if (source === SpriteBatch.SOURCE_OWN && !texture) return;
 	const data = SpriteBatch.record(this.shadowQueue ? SpriteBatch.SHADOW : SpriteBatch.MAIN, texture, palette, image.size[0], image.size[1], _blendOne, _depthTest, _depthMask, !!this.disableDepthCorrection);
 	let o = SpriteBatch.offset;
 	data[o++] = this.position[0];

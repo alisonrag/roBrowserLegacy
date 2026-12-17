@@ -12608,130 +12608,6 @@ var init_PerfProbe = __esmMin((() => {
 			};
 		}
 		/**
-		* Format an array of objects as an aligned plain-text table.
-		*
-		* @param {Array<object>} rows
-		* @param {Array<string>} [columns]
-		* @return {string}
-		*/
-		static _formatTable(rows, columns) {
-			if (!rows || !rows.length) return "(none)";
-			const cols = columns || Object.keys(rows[0]);
-			const widths = cols.map((c) => c.length);
-			const grid = rows.map((row) => cols.map((c, i) => {
-				const raw = row[c];
-				const str = raw === null || raw === void 0 ? "" : String(raw);
-				if (str.length > widths[i]) widths[i] = str.length;
-				return str;
-			}));
-			const header = cols.map((c, i) => c.padEnd(widths[i])).join("  ");
-			const sep = widths.map((w) => "-".repeat(w)).join("  ");
-			const body = grid.map((r) => r.map((v, i) => v.padEnd(widths[i])).join("  ")).join("\n");
-			return header + "\n" + sep + "\n" + body;
-		}
-		/**
-		* Build a complete plain-text diagnostic report suitable for saving to .txt
-		* and sharing in bug reports.
-		*
-		* @return {string}
-		*/
-		static formatReport() {
-			const stats = PerfProbe.stats();
-			const breakdown = PerfProbe.breakdown(false);
-			const counters = PerfProbe.counters(false);
-			const callbacks = PerfProbe.callbacks();
-			const effects = PerfProbe.effects();
-			const packets = PerfProbe.packets().slice(0, 50);
-			const postProcess = PerfProbe.postProcess();
-			const loaf = PerfProbe.loaf();
-			const slow = _slow.slice(-100);
-			const lines = [];
-			lines.push("=== roBrowserLegacy PerfProbe Diagnostic Report ===");
-			lines.push("Generated: " + (/* @__PURE__ */ new Date()).toISOString());
-			if (typeof navigator !== "undefined" && navigator.userAgent) lines.push("UserAgent: " + navigator.userAgent);
-			if (typeof window !== "undefined") lines.push("Viewport: " + window.innerWidth + "x" + window.innerHeight + " (dpr " + (window.devicePixelRatio || 1) + ")");
-			if (_gl$7) try {
-				const canvas = _gl$7.canvas;
-				if (canvas) lines.push("Canvas: " + canvas.width + "x" + canvas.height);
-				const dbg = typeof _gl$7.getExtension === "function" ? _gl$7.getExtension("WEBGL_debug_renderer_info") : null;
-				const renderer = dbg && typeof _gl$7.getParameter === "function" ? _gl$7.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : typeof _gl$7.getParameter === "function" && _gl$7.RENDERER !== void 0 ? _gl$7.getParameter(_gl$7.RENDERER) : null;
-				const vendor = dbg && typeof _gl$7.getParameter === "function" ? _gl$7.getParameter(dbg.UNMASKED_VENDOR_WEBGL) : typeof _gl$7.getParameter === "function" && _gl$7.VENDOR !== void 0 ? _gl$7.getParameter(_gl$7.VENDOR) : null;
-				if (renderer || vendor) lines.push("GPU: " + (vendor ? vendor + " / " : "") + (renderer || ""));
-			} catch (_e) {}
-			const lastMap = stats.marks.maps[stats.marks.maps.length - 1];
-			if (lastMap) lines.push("Current Map: " + lastMap.map + " (load " + lastMap.loadMs + " ms, firstFrame " + (lastMap.firstFrameMs !== null ? lastMap.firstFrameMs + " ms" : "n/a") + ")");
-			if (stats.marks.login !== null) lines.push("Startup to Login: " + stats.marks.login + " ms");
-			const fmtSummary = (label, s) => label.padEnd(14) + `avg=${s.avg}  p50=${s.p50}  p95=${s.p95}  p99=${s.p99}  max=${s.max}`;
-			lines.push("");
-			lines.push("--- SUMMARY ---");
-			lines.push(`FPS: ${stats.fps}  |  Frames: ${stats.frames} (kept ${stats.kept})  |  Drawing: ${stats.drawingSeconds}s / Window: ${stats.seconds}s`);
-			lines.push(`Hitches (>50ms): ${stats.hitches}  |  Slow (>33ms): ${stats.slowFrames}  |  Vertices/frame: ${stats.verticesPerFrame}  |  Heap: ${stats.heapMB !== null ? stats.heapMB + " MB" : "n/a"}`);
-			lines.push(fmtSummary("frameMs:", stats.frameMs));
-			lines.push(fmtSummary("workMs:", stats.workMs));
-			lines.push(fmtSummary("outsideMs:", stats.outsideMs));
-			lines.push(fmtSummary("rafDelayMs:", stats.rafDelayMs));
-			lines.push(fmtSummary("drawCalls:", stats.drawCalls));
-			lines.push(`LoAF: total=${loaf.total}  avgBlockingMs=${loaf.avgBlockingMs}  avgStyleLayoutMs=${loaf.avgStyleLayoutMs}`);
-			lines.push("");
-			lines.push("--- PHASE BREAKDOWN (sorted by avgMs) ---");
-			lines.push(PerfProbe._formatTable(breakdown));
-			lines.push("");
-			lines.push("--- FRAME COUNTERS ---");
-			lines.push(PerfProbe._formatTable(counters));
-			lines.push("");
-			lines.push("--- RENDER CALLBACKS ---");
-			lines.push(PerfProbe._formatTable(callbacks));
-			lines.push("");
-			lines.push("--- EFFECTS ---");
-			lines.push(PerfProbe._formatTable(effects));
-			lines.push("");
-			lines.push("--- NETWORK PACKETS (top 50 by totalMs) ---");
-			lines.push(PerfProbe._formatTable(packets));
-			lines.push("");
-			lines.push("--- POST-PROCESS PASSES ---");
-			lines.push(PerfProbe._formatTable(postProcess));
-			lines.push("");
-			lines.push(`--- LONG ANIMATION FRAMES (last ${Math.min(50, loaf.recent.length)} of ${loaf.total}) ---`);
-			lines.push(PerfProbe._formatTable(loaf.recent.slice(-50)));
-			lines.push("");
-			lines.push(`--- SLOW FRAMES > 33ms (last ${slow.length} of ${stats.slowFrames}) ---`);
-			lines.push(PerfProbe._formatTable(slow));
-			lines.push("");
-			return lines.join("\n");
-		}
-		/**
-		* Download the full plain-text diagnostic report as a `.txt` file.
-		*
-		* @param {string} [filename]
-		* @return {{filename: string, bytes: number, text: string}}
-		*/
-		static download(filename) {
-			const text = PerfProbe.formatReport();
-			const pad = (n) => String(n).padStart(2, "0");
-			const d = /* @__PURE__ */ new Date();
-			const stamp = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "-" + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds());
-			const mapSlug = _mapName$6 ? "-" + _mapName$6.replace(/[^a-z0-9_-]/gi, "_") : "";
-			let name = filename ? String(filename).trim() : `roPerf${mapSlug}-${stamp}.txt`;
-			if (!name.toLowerCase().endsWith(".txt")) name += ".txt";
-			if (typeof document !== "undefined" && typeof Blob !== "undefined" && typeof URL !== "undefined") {
-				const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-				const url = URL.createObjectURL(blob);
-				const link = document.createElement("a");
-				link.href = url;
-				link.download = name;
-				link.style.display = "none";
-				document.body.appendChild(link);
-				link.click();
-				link.remove();
-				setTimeout(() => URL.revokeObjectURL(url), 5e3);
-			}
-			return {
-				filename: name,
-				bytes: text.length,
-				text
-			};
-		}
-		/**
 		* Toggle periodic console snapshots (intervalMs <= 0 disables).
 		*
 		* @param {number} [intervalMs=2000]
@@ -13046,1224 +12922,12 @@ var init_MemoryItem = __esmMin((() => {
 		}
 	};
 }));
-// src/Utils/wasmLoader.js
-var base64ToUint8Array, createWasmLoader;
-var init_wasmLoader = __esmMin((() => {
-	base64ToUint8Array = (base64) => {
-		const binaryString = atob(base64);
-		const len = binaryString.length;
-		const bytes = new Uint8Array(len);
-		for (let i = 0; i < len; ++i) bytes[i] = binaryString.charCodeAt(i);
-		return bytes;
-	};
-	createWasmLoader = (base64, name, imports = {}) => {
-		let instance = null;
-		let failed = false;
-		return () => {
-			if (instance) return instance;
-			if (failed) return null;
-			if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
-				failed = true;
-				return null;
-			}
-			try {
-				instance = new WebAssembly.Instance(new WebAssembly.Module(base64ToUint8Array(base64)), imports);
-				return instance;
-			} catch (e) {
-				failed = true;
-				console.warn(`Loaderswasm${name} - Failed to instantiate WASM module`, e);
-				return null;
-			}
-		};
-	};
-}));
-// src/Loaders/wasm/targa.js
-var TARGA_WASM_BASE64, getTargaWasm;
-var init_targa = __esmMin((() => {
-	init_wasmLoader();
-	TARGA_WASM_BASE64 = "AGFzbQEAAAABCgFgBX9/f39/AX8DAgEABQMBAAEHFgIGbWVtb3J5AgAJZGVjb2RlUkxFAAAKuwIBuAIBCn9BACEFQQAhDAJAA0AgDCADTw0BQQAhBiAFIAJJBEAgACAFai0AACEGCyAFQQFqIQUgBkH/AHEhByAHQQFqIQcgBkGAAXEEQCAFIQsgACALaiEKIAUgBGohBSAMIAcgBGxqIANLBEBBfw8LQQAhCQJAA0AgCSAHTw0BIAwgA08NAUEAIQgCQANAIAggBE8NASAMIANPDQFBACEOIAsgCGogAkkEQCAKIAhqLQAAIQ4LIAEgDGogDjoAACAMQQFqIQwgCEEBaiEIDAALCyAJQQFqIQkMAAsLBSAHIARsIQ1BACEIAkADQCAIIA1PDQEgDCADTw0BQQAhDiAFIAJJBEAgACAFai0AACEOCyABIAxqIA46AAAgBUEBaiEFIAxBAWohDCAIQQFqIQgMAAsLCwwACwsgDAs=";
-	getTargaWasm = createWasmLoader(TARGA_WASM_BASE64, "targa");
-}));
-// src/Loaders/Targa.js
-/**
-* Check the header of TGA file to detect errors
-*
-* @param {object} tga header structure
-* @throws Error
-*/
-function checkHeader(header) {
-	if (header.imageType === Targa.Type.NO_DATA) throw new Error("Targa::checkHeader() - No data");
-	if (header.hasColorMap) {
-		if (header.colorMapLength > 256 || header.colorMapDepth !== 24 || header.colorMapType !== 1) throw new Error("Targa::checkHeader() - Invalid colormap for indexed type");
-	} else if (header.colorMapType) throw new Error("Targa::checkHeader() - Why does the image contain a palette ?");
-	if (header.width <= 0 || header.height <= 0) throw new Error("Targa::checkHeader() - Invalid image size");
-	if (header.pixelDepth !== 8 && header.pixelDepth !== 16 && header.pixelDepth !== 24 && header.pixelDepth !== 32) throw new Error(`Targa::checkHeader() - Invalid pixel size "${header.pixelDepth}"`);
-}
-/**
-* Decode RLE compression
-*
-* @param {Uint8Array} data
-* @param {number} offset in data to start loading RLE
-* @param {number} pixel count
-* @param {number} output buffer size
-*/
-function decodeRLE(data, offset, pixelSize, outputSize) {
-	let pos, c, count, i;
-	const output = new Uint8Array(outputSize);
-	const pixels = new Uint8Array(pixelSize);
-	pos = 0;
-	while (pos < outputSize) {
-		c = data[offset++];
-		count = (c & 127) + 1;
-		if (c & 128) {
-			for (i = 0; i < pixelSize; ++i) pixels[i] = data[offset++];
-			if (pos + count * pixelSize > outputSize) throw new RangeError("Targa: RLE packet exceeds image size");
-			for (i = 0; i < count; ++i) {
-				output.set(pixels, pos);
-				pos += pixelSize;
-			}
-		} else {
-			count *= pixelSize;
-			for (i = 0; i < count; ++i) output[pos++] = data[offset++];
-		}
-	}
-	return output;
-}
-var Targa;
-var init_Targa = __esmMin((() => {
-	init_targa();
-	Targa = class Targa {
-		constructor() {}
-		/**
-		* @var {object} TGA type constants
-		*/
-		static Type = {
-			NO_DATA: 0,
-			INDEXED: 1,
-			RGB: 2,
-			GREY: 3,
-			RLE_INDEXED: 9,
-			RLE_RGB: 10,
-			RLE_GREY: 11
-		};
-		/**
-		* @var {object} TGA origin constants
-		*/
-		static Origin = {
-			BOTTOM_LEFT: 0,
-			BOTTOM_RIGHT: 1,
-			TOP_LEFT: 2,
-			TOP_RIGHT: 3,
-			SHIFT: 4,
-			MASK: 48
-		};
-		/**
-		* Open a targa file using XHR, be aware with Cross Domain files...
-		*
-		* @param {string} path - Path of the filename to load
-		* @param {function} callback - callback to trigger when the file is loaded
-		*/
-		open(path, callback) {
-			const tga = this;
-			const req = new XMLHttpRequest();
-			req.responseType = "arraybuffer";
-			req.open("GET", path, true);
-			req.onload = function() {
-				if (this.status === 200) {
-					tga.load(new Uint8Array(req.response));
-					if (callback) callback.call(tga);
-				}
-			};
-			req.send(null);
-		}
-		/**
-		* Load and parse a TGA file
-		*
-		* @param {Uint8Array} data - TGA file buffer array
-		*/
-		load(data) {
-			let offset = 0;
-			if (data.length < 18) throw new Error("Targa::load() - Not enough data to contain header");
-			this.header = {
-				idLength: data[offset++],
-				colorMapType: data[offset++],
-				imageType: data[offset++],
-				colorMapIndex: data[offset++] | data[offset++] << 8,
-				colorMapLength: data[offset++] | data[offset++] << 8,
-				colorMapDepth: data[offset++],
-				offsetX: data[offset++] | data[offset++] << 8,
-				offsetY: data[offset++] | data[offset++] << 8,
-				width: data[offset++] | data[offset++] << 8,
-				height: data[offset++] | data[offset++] << 8,
-				pixelDepth: data[offset++],
-				flags: data[offset++]
-			};
-			this.header.hasEncoding = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.RLE_RGB || this.header.imageType === Targa.Type.RLE_GREY;
-			this.header.hasColorMap = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.INDEXED;
-			this.header.isGreyColor = this.header.imageType === Targa.Type.RLE_GREY || this.header.imageType === Targa.Type.GREY;
-			checkHeader(this.header);
-			offset += this.header.idLength;
-			if (offset >= data.length) throw new Error("Targa::load() - No data");
-			if (this.header.hasColorMap) {
-				const colorMapSize = this.header.colorMapLength * (this.header.colorMapDepth >> 3);
-				this.palette = data.subarray(offset, offset + colorMapSize);
-				offset += colorMapSize;
-			}
-			const pixelSize = this.header.pixelDepth >> 3;
-			const imageSize = this.header.width * this.header.height;
-			const pixelTotal = imageSize * pixelSize;
-			if (this.header.hasEncoding) this.imageData = this.decodeRLEData(data, offset, pixelSize, pixelTotal);
-			else this.imageData = data.subarray(offset, offset + (this.header.hasColorMap ? imageSize : pixelTotal));
-		}
-		/**
-		* Decode RLE data using WASM if available, otherwise JS fallback
-		*/
-		decodeRLEData(data, offset, pixelSize, outputSize) {
-			const wasm = getTargaWasm();
-			if (wasm && wasm.exports.decodeRLE) {
-				const memory = wasm.exports.memory;
-				const srcPtr = 0;
-				const maxNeeded = outputSize + Math.ceil(outputSize / pixelSize);
-				const srcBytes = Math.min(Math.max(0, data.length - offset), maxNeeded);
-				const dstPtr = srcBytes + 3 & -4;
-				const totalBytesNeeded = dstPtr + outputSize;
-				if (memory.buffer.byteLength < totalBytesNeeded) try {
-					memory.grow(Math.ceil((totalBytesNeeded - memory.buffer.byteLength) / 65536));
-				} catch (_e) {
-					return decodeRLE(data, offset, pixelSize, outputSize);
-				}
-				new Uint8Array(memory.buffer, srcPtr, srcBytes).set(data.subarray(offset, offset + srcBytes));
-				const bytesWritten = wasm.exports.decodeRLE(srcPtr, dstPtr, srcBytes, outputSize, pixelSize);
-				if (bytesWritten < 0) throw new RangeError("Targa: RLE packet exceeds image size");
-				if (bytesWritten >= outputSize) return new Uint8Array(new Uint8Array(memory.buffer, dstPtr, outputSize));
-				const out = new Uint8Array(outputSize);
-				out.set(new Uint8Array(memory.buffer, dstPtr, bytesWritten));
-				return out;
-			}
-			return decodeRLE(data, offset, pixelSize, outputSize);
-		}
-		/**
-		* Return a ImageData object from a TGA file
-		*
-		* @param {object} imageData - Optional ImageData to work with
-		* @returns {object} imageData
-		*/
-		getImageData(imageData) {
-			const width = this.header.width;
-			const height = this.header.height;
-			if (!imageData) imageData = {
-				width,
-				height,
-				data: new Uint8ClampedArray(width * height * 4)
-			};
-			const origin = (this.header.flags & Targa.Origin.MASK) >> Targa.Origin.SHIFT;
-			let x_start, x_step, x_end, y_start, y_step, y_end;
-			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.TOP_RIGHT) {
-				y_start = 0;
-				y_step = 1;
-				y_end = height;
-			} else {
-				y_start = height - 1;
-				y_step = -1;
-				y_end = -1;
-			}
-			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.BOTTOM_LEFT) {
-				x_start = 0;
-				x_step = 1;
-				x_end = width;
-			} else {
-				x_start = width - 1;
-				x_step = -1;
-				x_end = -1;
-			}
-			const data = imageData.data;
-			const input = this.imageData;
-			const buffer32 = new Uint32Array(data.buffer);
-			let i = 0;
-			switch (this.header.pixelDepth) {
-				case 8:
-					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const v = input[i++];
-							buffer32[rowOffset + x] = 255 << 24 | v << 16 | v << 8 | v;
-						}
-					}
-					else {
-						const colormap = this.palette;
-						for (let y = y_start; y !== y_end; y += y_step) {
-							const rowOffset = y * width;
-							for (let x = x_start; x !== x_end; x += x_step) {
-								const idx = input[i++] * 3;
-								const b = colormap[idx + 0];
-								const g = colormap[idx + 1];
-								const r = colormap[idx + 2];
-								buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
-							}
-						}
-					}
-					break;
-				case 16:
-					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const intensity = input[i++];
-							const alpha = input[i++];
-							buffer32[rowOffset + x] = alpha << 24 | intensity << 16 | intensity << 8 | intensity;
-						}
-					}
-					else for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const color = input[i] | input[i + 1] << 8;
-							i += 2;
-							const r = (color & 31744) >> 7;
-							const g = (color & 992) >> 2;
-							const b = (color & 31) << 3;
-							const a = color & 32768 ? 255 : 0;
-							buffer32[rowOffset + x] = a << 24 | b << 16 | g << 8 | r;
-						}
-					}
-					break;
-				case 24:
-					for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const b = input[i++];
-							const g = input[i++];
-							const r = input[i++];
-							buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
-						}
-					}
-					break;
-				case 32: {
-					const MAGENTA_MASK = 0xff00ff;
-					const PIXEL_MASK = 0xffffff;
-					for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const pixel = input[i + 3] << 24 | input[i] << 16 | input[i + 1] << 8 | input[i + 2];
-							i += 4;
-							buffer32[rowOffset + x] = (pixel & PIXEL_MASK) === MAGENTA_MASK ? 0 : pixel;
-						}
-					}
-					break;
-				}
-			}
-			return imageData;
-		}
-		/**
-		* Return a canvas with the TGA render on it
-		*
-		* @returns {object} CanvasElement
-		*/
-		getCanvas() {
-			const canvas = document.createElement("canvas");
-			const ctx = canvas.getContext("2d");
-			const imageData = ctx.createImageData(this.header.width, this.header.height);
-			canvas.width = this.header.width;
-			canvas.height = this.header.height;
-			ctx.putImageData(this.getImageData(imageData), 0, 0);
-			return canvas;
-		}
-		/**
-		* Return a dataURI of the TGA file
-		*
-		* @param {string} type - Optional image content-type to output (default: image/png)
-		* @returns {string} url
-		*/
-		getDataURL(type) {
-			return this.getCanvas().toDataURL(type || "image/png");
-		}
-	};
-}));
-// src/Vendors/libgif.js
-var bitsToNum, byteToBitArr, Stream, lzwDecode, parseGIF, SuperGif;
-var init_libgif = __esmMin((() => {
-	bitsToNum = function(ba) {
-		return ba.reduce(function(s, n) {
-			return s * 2 + n;
-		}, 0);
-	};
-	byteToBitArr = function(bite) {
-		var a = [];
-		for (var i = 7; i >= 0; i--) a.push(!!(bite & 1 << i));
-		return a;
-	};
-	Stream = function(data) {
-		this.data = data;
-		this.len = this.data.length;
-		this.pos = 0;
-		this.readByte = function() {
-			if (this.pos >= this.data.length) throw new Error("Attempted to read past end of stream.");
-			if (data instanceof Uint8Array) return data[this.pos++];
-			else return data.charCodeAt(this.pos++) & 255;
-		};
-		this.readBytes = function(n) {
-			var bytes = [];
-			for (var i = 0; i < n; i++) bytes.push(this.readByte());
-			return bytes;
-		};
-		this.read = function(n) {
-			var s = "";
-			for (var i = 0; i < n; i++) s += String.fromCharCode(this.readByte());
-			return s;
-		};
-		this.readUnsigned = function() {
-			var a = this.readBytes(2);
-			return (a[1] << 8) + a[0];
-		};
-	};
-	lzwDecode = function(minCodeSize, data) {
-		var pos = 0;
-		var readCode = function(size) {
-			var code = 0;
-			for (var i = 0; i < size; i++) {
-				if (data.charCodeAt(pos >> 3) & 1 << (pos & 7)) code |= 1 << i;
-				pos++;
-			}
-			return code;
-		};
-		var output = [];
-		var clearCode = 1 << minCodeSize;
-		var eoiCode = clearCode + 1;
-		var codeSize = minCodeSize + 1;
-		var dict = [];
-		var clear = function() {
-			dict = [];
-			codeSize = minCodeSize + 1;
-			for (var i = 0; i < clearCode; i++) dict[i] = [i];
-			dict[clearCode] = [];
-			dict[eoiCode] = null;
-		};
-		var code;
-		var last;
-		while (true) {
-			last = code;
-			code = readCode(codeSize);
-			if (code === clearCode) {
-				clear();
-				continue;
-			}
-			if (code === eoiCode) break;
-			if (code < dict.length) {
-				if (last !== clearCode) dict.push(dict[last].concat(dict[code][0]));
-			} else {
-				if (code !== dict.length) throw new Error("Invalid LZW code.");
-				dict.push(dict[last].concat(dict[last][0]));
-			}
-			output.push.apply(output, dict[code]);
-			if (dict.length === 1 << codeSize && codeSize < 12) codeSize++;
-		}
-		return output;
-	};
-	parseGIF = function(st, handler) {
-		handler || (handler = {});
-		var parseCT = function(entries) {
-			var ct = [];
-			for (var i = 0; i < entries; i++) ct.push(st.readBytes(3));
-			return ct;
-		};
-		var readSubBlocks = function() {
-			var size, data = "";
-			do {
-				size = st.readByte();
-				data += st.read(size);
-			} while (size !== 0);
-			return data;
-		};
-		var parseHeader = function() {
-			var hdr = {};
-			hdr.sig = st.read(3);
-			hdr.ver = st.read(3);
-			if (hdr.sig !== "GIF") throw new Error("Not a GIF file.");
-			hdr.width = st.readUnsigned();
-			hdr.height = st.readUnsigned();
-			var bits = byteToBitArr(st.readByte());
-			hdr.gctFlag = bits.shift();
-			hdr.colorRes = bitsToNum(bits.splice(0, 3));
-			hdr.sorted = bits.shift();
-			hdr.gctSize = bitsToNum(bits.splice(0, 3));
-			hdr.bgColor = st.readByte();
-			hdr.pixelAspectRatio = st.readByte();
-			if (hdr.gctFlag) hdr.gct = parseCT(1 << hdr.gctSize + 1);
-			handler.hdr && handler.hdr(hdr);
-		};
-		var parseExt = function(block) {
-			var parseGCExt = function(block) {
-				st.readByte();
-				var bits = byteToBitArr(st.readByte());
-				block.reserved = bits.splice(0, 3);
-				block.disposalMethod = bitsToNum(bits.splice(0, 3));
-				block.userInput = bits.shift();
-				block.transparencyGiven = bits.shift();
-				block.delayTime = st.readUnsigned();
-				block.transparencyIndex = st.readByte();
-				block.terminator = st.readByte();
-				handler.gce && handler.gce(block);
-			};
-			var parseComExt = function(block) {
-				block.comment = readSubBlocks();
-				handler.com && handler.com(block);
-			};
-			var parsePTExt = function(block) {
-				st.readByte();
-				block.ptHeader = st.readBytes(12);
-				block.ptData = readSubBlocks();
-				handler.pte && handler.pte(block);
-			};
-			var parseAppExt = function(block) {
-				var parseNetscapeExt = function(block) {
-					st.readByte();
-					block.unknown = st.readByte();
-					block.iterations = st.readUnsigned();
-					block.terminator = st.readByte();
-					handler.app && handler.app.NETSCAPE && handler.app.NETSCAPE(block);
-				};
-				var parseUnknownAppExt = function(block) {
-					block.appData = readSubBlocks();
-					handler.app && handler.app[block.identifier] && handler.app[block.identifier](block);
-				};
-				st.readByte();
-				block.identifier = st.read(8);
-				block.authCode = st.read(3);
-				switch (block.identifier) {
-					case "NETSCAPE":
-						parseNetscapeExt(block);
-						break;
-					default: parseUnknownAppExt(block);
-				}
-			};
-			var parseUnknownExt = function(block) {
-				block.data = readSubBlocks();
-				handler.unknown && handler.unknown(block);
-			};
-			block.label = st.readByte();
-			switch (block.label) {
-				case 249:
-					block.extType = "gce";
-					parseGCExt(block);
-					break;
-				case 254:
-					block.extType = "com";
-					parseComExt(block);
-					break;
-				case 1:
-					block.extType = "pte";
-					parsePTExt(block);
-					break;
-				case 255:
-					block.extType = "app";
-					parseAppExt(block);
-					break;
-				default:
-					block.extType = "unknown";
-					parseUnknownExt(block);
-			}
-		};
-		var parseImg = function(img) {
-			var deinterlace = function(pixels, width) {
-				var newPixels = new Array(pixels.length);
-				var rows = pixels.length / width;
-				var cpRow = function(toRow, fromRow) {
-					var fromPixels = pixels.slice(fromRow * width, (fromRow + 1) * width);
-					newPixels.splice.apply(newPixels, [toRow * width, width].concat(fromPixels));
-				};
-				var offsets = [
-					0,
-					4,
-					2,
-					1
-				];
-				var steps = [
-					8,
-					8,
-					4,
-					2
-				];
-				var fromRow = 0;
-				for (var pass = 0; pass < 4; pass++) for (var toRow = offsets[pass]; toRow < rows; toRow += steps[pass]) {
-					cpRow(toRow, fromRow);
-					fromRow++;
-				}
-				return newPixels;
-			};
-			img.leftPos = st.readUnsigned();
-			img.topPos = st.readUnsigned();
-			img.width = st.readUnsigned();
-			img.height = st.readUnsigned();
-			var bits = byteToBitArr(st.readByte());
-			img.lctFlag = bits.shift();
-			img.interlaced = bits.shift();
-			img.sorted = bits.shift();
-			img.reserved = bits.splice(0, 2);
-			img.lctSize = bitsToNum(bits.splice(0, 3));
-			if (img.lctFlag) img.lct = parseCT(1 << img.lctSize + 1);
-			img.lzwMinCodeSize = st.readByte();
-			var lzwData = readSubBlocks();
-			img.pixels = lzwDecode(img.lzwMinCodeSize, lzwData);
-			if (img.interlaced) img.pixels = deinterlace(img.pixels, img.width);
-			handler.img && handler.img(img);
-		};
-		var parseBlock = function() {
-			var block = {};
-			block.sentinel = st.readByte();
-			switch (String.fromCharCode(block.sentinel)) {
-				case "!":
-					block.type = "ext";
-					parseExt(block);
-					break;
-				case ",":
-					block.type = "img";
-					parseImg(block);
-					break;
-				case ";":
-					block.type = "eof";
-					handler.eof && handler.eof(block);
-					break;
-				default: throw new Error("Unknown block: 0x" + block.sentinel.toString(16));
-			}
-			if (block.type !== "eof") setTimeout(parseBlock, 0);
-		};
-		var parse = function() {
-			parseHeader();
-			setTimeout(parseBlock, 0);
-		};
-		parse();
-	};
-	SuperGif = function(opts) {
-		var options = {
-			vp_l: 0,
-			vp_t: 0,
-			vp_w: null,
-			vp_h: null,
-			c_w: null,
-			c_h: null
-		};
-		for (var i in opts) options[i] = opts[i];
-		if (options.vp_w && options.vp_h) options.is_vp = true;
-		var stream;
-		var hdr;
-		var loadError = null;
-		var loading = false;
-		var transparency = null;
-		var delay = null;
-		var disposalMethod = null;
-		var disposalRestoreFromIdx = null;
-		var lastDisposalMethod = null;
-		var frame = null;
-		var lastImg = null;
-		var playing = true;
-		var forward = true;
-		var ctx_scaled = false;
-		var frames = [];
-		var frameOffsets = [];
-		var gif = options.gif;
-		if (typeof options.auto_play == "undefined") options.auto_play = !gif.getAttribute("rel:auto_play") || gif.getAttribute("rel:auto_play") == "1";
-		var onEndListener = options.hasOwnProperty("on_end") ? options.on_end : null;
-		var loopDelay = options.hasOwnProperty("loop_delay") ? options.loop_delay : 0;
-		var overrideLoopMode = options.hasOwnProperty("loop_mode") ? options.loop_mode : "auto";
-		var drawWhileLoading = options.hasOwnProperty("draw_while_loading") ? options.draw_while_loading : true;
-		var showProgressBar = drawWhileLoading ? options.hasOwnProperty("show_progress_bar") ? options.show_progress_bar : true : false;
-		var progressBarHeight = options.hasOwnProperty("progressbar_height") ? options.progressbar_height : 25;
-		var progressBarBackgroundColor = options.hasOwnProperty("progressbar_background_color") ? options.progressbar_background_color : "rgba(255,255,255,0.4)";
-		var progressBarForegroundColor = options.hasOwnProperty("progressbar_foreground_color") ? options.progressbar_foreground_color : "rgba(255,0,22,.8)";
-		var clear = function() {
-			transparency = null;
-			delay = null;
-			lastDisposalMethod = disposalMethod;
-			disposalMethod = null;
-			frame = null;
-		};
-		var doParse = function() {
-			try {
-				parseGIF(stream, handler);
-			} catch (err) {
-				doLoadError("parse");
-			}
-		};
-		var setSizes = function(w, h) {
-			canvas.width = w * get_canvas_scale();
-			canvas.height = h * get_canvas_scale();
-			toolbar.style.minWidth = w * get_canvas_scale() + "px";
-			tmpCanvas.width = w;
-			tmpCanvas.height = h;
-			tmpCanvas.style.width = w + "px";
-			tmpCanvas.style.height = h + "px";
-			tmpCanvas.getContext("2d", { willReadFrequently: true }).setTransform(1, 0, 0, 1, 0, 0);
-		};
-		var setFrameOffset = function(frame, offset) {
-			if (!frameOffsets[frame]) {
-				frameOffsets[frame] = offset;
-				return;
-			}
-			if (typeof offset.x !== "undefined") frameOffsets[frame].x = offset.x;
-			if (typeof offset.y !== "undefined") frameOffsets[frame].y = offset.y;
-		};
-		var doShowProgress = function(pos, length, draw) {
-			if (draw && showProgressBar) {
-				var height = progressBarHeight;
-				var left, mid, top, width;
-				if (options.is_vp) {
-					if (!ctx_scaled) {
-						top = options.vp_t + options.vp_h - height;
-						height = height;
-						left = options.vp_l;
-						mid = left + pos / length * options.vp_w;
-						width = canvas.width;
-					} else {
-						top = (options.vp_t + options.vp_h - height) / get_canvas_scale();
-						height = height / get_canvas_scale();
-						left = options.vp_l / get_canvas_scale();
-						mid = left + pos / length * (options.vp_w / get_canvas_scale());
-						width = canvas.width / get_canvas_scale();
-					}
-				} else {
-					top = (canvas.height - height) / (ctx_scaled ? get_canvas_scale() : 1);
-					mid = pos / length * canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
-					width = canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
-					height /= ctx_scaled ? get_canvas_scale() : 1;
-				}
-				ctx.fillStyle = progressBarBackgroundColor;
-				ctx.fillRect(mid, top, width - mid, height);
-				ctx.fillStyle = progressBarForegroundColor;
-				ctx.fillRect(0, top, mid, height);
-			}
-		};
-		var doLoadError = function(originOfError) {
-			var drawError = function() {
-				ctx.fillStyle = "black";
-				ctx.fillRect(0, 0, options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
-				ctx.strokeStyle = "red";
-				ctx.lineWidth = 3;
-				ctx.moveTo(0, 0);
-				ctx.lineTo(options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
-				ctx.moveTo(0, options.c_h ? options.c_h : hdr.height);
-				ctx.lineTo(options.c_w ? options.c_w : hdr.width, 0);
-				ctx.stroke();
-			};
-			loadError = originOfError;
-			hdr = {
-				width: gif.width,
-				height: gif.height
-			};
-			frames = [];
-			drawError();
-		};
-		var doHdr = function(_hdr) {
-			hdr = _hdr;
-			setSizes(hdr.width, hdr.height);
-		};
-		var doGCE = function(gce) {
-			pushFrame();
-			clear();
-			transparency = gce.transparencyGiven ? gce.transparencyIndex : null;
-			delay = gce.delayTime;
-			disposalMethod = gce.disposalMethod;
-		};
-		var pushFrame = function() {
-			if (!frame) return;
-			frames.push({
-				data: frame.getImageData(0, 0, hdr.width, hdr.height),
-				delay
-			});
-			frameOffsets.push({
-				x: 0,
-				y: 0
-			});
-		};
-		var doImg = function(img) {
-			if (!frame) frame = tmpCanvas.getContext("2d", { willReadFrequently: true });
-			var currIdx = frames.length;
-			var ct = img.lctFlag ? img.lct : hdr.gct;
-			if (currIdx > 0) {
-				if (lastDisposalMethod === 3) {
-					if (disposalRestoreFromIdx !== null) frame.putImageData(frames[disposalRestoreFromIdx].data, 0, 0);
-					else frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
-				} else disposalRestoreFromIdx = currIdx - 1;
-				if (lastDisposalMethod === 2) frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
-			}
-			var imgData = frame.getImageData(img.leftPos, img.topPos, img.width, img.height);
-			img.pixels.forEach(function(pixel, i) {
-				if (pixel !== transparency) {
-					imgData.data[i * 4 + 0] = ct[pixel][0];
-					imgData.data[i * 4 + 1] = ct[pixel][1];
-					imgData.data[i * 4 + 2] = ct[pixel][2];
-					imgData.data[i * 4 + 3] = 255;
-				}
-			});
-			frame.putImageData(imgData, img.leftPos, img.topPos);
-			if (!ctx_scaled) {
-				ctx.scale(get_canvas_scale(), get_canvas_scale());
-				ctx_scaled = true;
-			}
-			if (drawWhileLoading) {
-				ctx.drawImage(tmpCanvas, 0, 0);
-				drawWhileLoading = options.auto_play;
-			}
-			lastImg = img;
-		};
-		var player = function() {
-			var i = -1;
-			var iterationCount = 0;
-			/**
-			* Gets the index of the frame "up next".
-			* @returns {number}
-			*/
-			var getNextFrameNo = function() {
-				return (i + (forward ? 1 : -1) + frames.length) % frames.length;
-			};
-			var stepFrame = function(amount) {
-				i = i + amount;
-				putFrame();
-			};
-			var step = function() {
-				var stepping = false;
-				var completeLoop = function() {
-					if (onEndListener !== null) onEndListener(gif);
-					iterationCount++;
-					if (overrideLoopMode !== false || iterationCount < 0) doStep();
-					else {
-						stepping = false;
-						playing = false;
-					}
-				};
-				var doStep = function() {
-					stepping = playing;
-					if (!stepping) return;
-					stepFrame(1);
-					var delay = frames[i].delay * 10;
-					if (!delay) delay = 100;
-					if (getNextFrameNo() === 0) {
-						delay += loopDelay;
-						setTimeout(completeLoop, delay);
-					} else setTimeout(doStep, delay);
-				};
-				return function() {
-					if (!stepping) setTimeout(doStep, 0);
-				};
-			}();
-			var putFrame = function() {
-				var offset;
-				i = parseInt(i, 10);
-				if (i > frames.length - 1) i = 0;
-				if (i < 0) i = 0;
-				offset = frameOffsets[i];
-				tmpCanvas.getContext("2d").putImageData(frames[i].data, offset.x, offset.y);
-				ctx.globalCompositeOperation = "copy";
-				ctx.drawImage(tmpCanvas, 0, 0);
-			};
-			var play = function() {
-				playing = true;
-				step();
-			};
-			var pause = function() {
-				playing = false;
-			};
-			return {
-				init: function() {
-					if (loadError) return;
-					if (!(options.c_w && options.c_h)) ctx.scale(get_canvas_scale(), get_canvas_scale());
-					if (options.auto_play) step();
-					else {
-						i = 0;
-						putFrame();
-					}
-				},
-				step,
-				play,
-				pause,
-				playing,
-				move_relative: stepFrame,
-				current_frame: function() {
-					return i;
-				},
-				length: function() {
-					return frames.length;
-				},
-				move_to: function(frame_idx) {
-					i = frame_idx;
-					putFrame();
-				}
-			};
-		}();
-		var doDecodeProgress = function(draw) {
-			doShowProgress(stream.pos, stream.data.length, draw);
-		};
-		var doNothing = function() {};
-		/**
-		* @param{boolean=} draw Whether to draw progress bar or not; this is not idempotent because of translucency.
-		*                       Note that this means that the text will be unsynchronized with the progress bar on non-frames;
-		*                       but those are typically so small (GCE etc.) that it doesn't really matter. TODO: Do this properly.
-		*/
-		var withProgress = function(fn, draw) {
-			return function(block) {
-				fn(block);
-				doDecodeProgress(draw);
-			};
-		};
-		var handler = {
-			hdr: withProgress(doHdr),
-			gce: withProgress(doGCE),
-			com: withProgress(doNothing),
-			app: { NETSCAPE: withProgress(doNothing) },
-			img: withProgress(doImg, true),
-			eof: function(block) {
-				pushFrame();
-				doDecodeProgress(false);
-				if (!(options.c_w && options.c_h)) {
-					canvas.width = hdr.width * get_canvas_scale();
-					canvas.height = hdr.height * get_canvas_scale();
-				}
-				player.init();
-				loading = false;
-				if (load_callback) load_callback(gif);
-			}
-		};
-		var init = function() {
-			var parent = gif.parentNode;
-			var div = document.createElement("div");
-			canvas = document.createElement("canvas");
-			ctx = canvas.getContext("2d", { willReadFrequently: true });
-			toolbar = document.createElement("div");
-			tmpCanvas = document.createElement("canvas");
-			div.width = canvas.width = gif.width;
-			div.height = canvas.height = gif.height;
-			toolbar.style.minWidth = gif.width + "px";
-			div.className = "jsgif";
-			toolbar.className = "jsgif_toolbar";
-			div.appendChild(canvas);
-			div.appendChild(toolbar);
-			parent.insertBefore(div, gif);
-			parent.removeChild(gif);
-			if (options.c_w && options.c_h) setSizes(options.c_w, options.c_h);
-			initialized = true;
-		};
-		var get_canvas_scale = function() {
-			var scale;
-			if (options.max_width && hdr && hdr.width > options.max_width) scale = options.max_width / hdr.width;
-			else scale = 1;
-			return scale;
-		};
-		var canvas, ctx, toolbar, tmpCanvas;
-		var initialized = false;
-		var load_callback = false;
-		var load_setup = function(callback) {
-			if (loading) return false;
-			if (callback) load_callback = callback;
-			else load_callback = false;
-			loading = true;
-			frames = [];
-			clear();
-			disposalRestoreFromIdx = null;
-			lastDisposalMethod = null;
-			frame = null;
-			lastImg = null;
-			return true;
-		};
-		return {
-			play: player.play,
-			pause: player.pause,
-			move_relative: player.move_relative,
-			move_to: player.move_to,
-			get_playing: function() {
-				return playing;
-			},
-			get_canvas: function() {
-				return canvas;
-			},
-			get_canvas_scale: function() {
-				return get_canvas_scale();
-			},
-			get_loading: function() {
-				return loading;
-			},
-			get_auto_play: function() {
-				return options.auto_play;
-			},
-			get_length: function() {
-				return player.length();
-			},
-			get_current_frame: function() {
-				return player.current_frame();
-			},
-			load_url: function(src, callback) {
-				if (!load_setup(callback)) return;
-				var h = new XMLHttpRequest();
-				h.open("GET", src, true);
-				if ("overrideMimeType" in h) h.overrideMimeType("text/plain; charset=x-user-defined");
-				else if ("responseType" in h) h.responseType = "arraybuffer";
-				else h.setRequestHeader("Accept-Charset", "x-user-defined");
-				h.onloadstart = function() {
-					if (!initialized) init();
-				};
-				h.onload = function(e) {
-					if (this.status != 200) doLoadError("xhr - response");
-					if (!("response" in this)) this.response = new VBArray(this.responseText).toArray().map(String.fromCharCode).join("");
-					var data = this.response;
-					if (data.toString().indexOf("ArrayBuffer") > 0) data = new Uint8Array(data);
-					stream = new Stream(data);
-					setTimeout(doParse, 0);
-				};
-				h.onprogress = function(e) {
-					if (e.lengthComputable) doShowProgress(e.loaded, e.total, true);
-				};
-				h.onerror = function() {
-					doLoadError("xhr");
-				};
-				h.send();
-			},
-			load: function(callback) {
-				this.load_url(gif.getAttribute("rel:animated_src") || gif.src, callback);
-			},
-			load_raw: function(arr, callback) {
-				if (!load_setup(callback)) return;
-				if (!initialized) init();
-				stream = new Stream(arr);
-				setTimeout(doParse, 0);
-			},
-			get_frames: function() {
-				return frames;
-			},
-			set_frame_offset: setFrameOffset
-		};
-	};
-}));
-// src/Utils/Texture.js
-/**
-* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
-* whose entire alpha channel is 0, while leaving alpha-masked images intact.
-*
-* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
-* @return {boolean} True if zero-alpha pixels were promoted
-*/
-function promoteZeroAlphaRgbToAlpha(pixels) {
-	if (!pixels || pixels.length < 4) return false;
-	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
-	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
-	return true;
-}
-var Texture, _retainedBlobs;
-var init_Texture = __esmMin((() => {
-	init_Targa();
-	init_libgif();
-	Texture = {};
-	_retainedBlobs = /* @__PURE__ */ new Set();
-	Texture.retainBlob = function retainBlob(url) {
-		if (typeof url === "string" && url.startsWith("blob:")) _retainedBlobs.add(url);
-	};
-	Texture.releaseBlob = function releaseBlob(url) {
-		if (typeof url === "string" && _retainedBlobs.delete(url)) {
-			URL.revokeObjectURL(url);
-			return true;
-		}
-		return false;
-	};
-	/**
-	* Texture Constructor
-	*
-	* @param {string|object} data
-	* @param {function} oncomplete callback
-	*/
-	Texture.load = function load(data, oncomplete) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		if (!data) {
-			args.unshift(false);
-			oncomplete.apply(null, args);
-			return;
-		}
-		if (data instanceof ArrayBuffer) {
-			try {
-				const tga = new Targa();
-				tga.load(new Uint8Array(data));
-				args.unshift(true);
-				oncomplete.apply(tga.getCanvas(), args);
-			} catch (e) {
-				console.error(e.message);
-				args.unshift(false);
-				oncomplete.apply(null, args);
-			}
-			return;
-		}
-		const img = new Image();
-		img.decoding = "async";
-		img.src = data;
-		img.onload = function OnLoadClosure() {
-			if (typeof data === "string" && data.startsWith("blob:") && !_retainedBlobs.has(data)) URL.revokeObjectURL(data);
-			const canvas = document.createElement("canvas");
-			const ctx = canvas.getContext("2d", { willReadFrequently: true });
-			canvas.width = this.width;
-			canvas.height = this.height;
-			ctx.drawImage(this, 0, 0, this.width, this.height);
-			Texture.removeMagenta(canvas);
-			args.unshift(true);
-			oncomplete.apply(canvas, args);
-		};
-		img.onerror = function OnErrorClosure() {
-			if (typeof data === "string" && data.startsWith("blob:") && !_retainedBlobs.has(data)) URL.revokeObjectURL(data);
-			args.unshift(false);
-			oncomplete.apply(null, args);
-		};
-	};
-	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const dummyParent = document.createElement("div");
-		const img = new Image();
-		dummyParent.appendChild(img);
-		img.onload = function() {
-			try {
-				const gif = new SuperGif({
-					gif: img,
-					auto_play: false,
-					vp_w: img.width,
-					vp_h: img.height
-				});
-				gif.load(function() {
-					const frameCount = gif.get_length();
-					const frameWidth = img.width;
-					const frameHeight = img.height;
-					const framesData = gif.get_frames();
-					const frameDelays = [];
-					const fLineCount = Math.ceil(Math.sqrt(frameCount * frameWidth / frameHeight));
-					const spriteSheetWidth = fLineCount * frameWidth;
-					const spriteSheetHeight = Math.ceil(frameCount / fLineCount) * frameHeight;
-					const canvas = document.createElement("canvas");
-					canvas.width = spriteSheetWidth;
-					canvas.height = spriteSheetHeight;
-					const ctx = canvas.getContext("2d", { willReadFrequently: true });
-					for (let i = 0; i < frameCount; i++) {
-						const delay = framesData[i] && framesData[i].delay ? framesData[i].delay : 10;
-						frameDelays.push(delay * 10);
-						gif.move_to(i);
-						const frameCanvas = gif.get_canvas();
-						const row = Math.floor(i / fLineCount);
-						const col = i % fLineCount;
-						ctx.drawImage(frameCanvas, col * frameWidth, row * frameHeight);
-					}
-					Texture.removeMagenta(canvas);
-					canvas.isAnimated = true;
-					canvas.frameDelays = frameDelays;
-					canvas.frameWidth = frameWidth;
-					canvas.frameHeight = frameHeight;
-					canvas.frameCount = frameCount;
-					canvas.framesPerRow = fLineCount;
-					canvas.currentFrame = 0;
-					canvas.lastFrameChange = Date.now();
-					args.unshift(true);
-					callback.apply(canvas, args);
-				});
-			} catch (_e) {
-				args.unshift(false);
-				callback.apply(null, args);
-			}
-		};
-		const blob = new Blob([buffer], { type: "image/gif" });
-		img.src = URL.createObjectURL(blob);
-	};
-	/**
-	* Remove magenta pixels from image
-	*
-	* @param {HTMLElement} canvas
-	*/
-	Texture.removeMagenta = function removeMagenta(canvas) {
-		const w = canvas.width;
-		const h = canvas.height;
-		if (!w || !h) return;
-		const ctx = canvas.getContext("2d", { willReadFrequently: true });
-		const imageData = ctx.getImageData(0, 0, w, h);
-		const data = imageData.data;
-		for (let i = 0; i < data.length; i += 4) if (data[i] >= 248 && data[i + 1] < 8 && data[i + 2] >= 248) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-		ctx.putImageData(imageData, 0, 0);
-	};
-	/**
-	* A world texture's pixels as the client keeps them (TextureCache::Create, CTextureDX12::UploadCopy): a texture
-	* with an alpha channel (TGA, PNG) in A4R4G4B4, any other in A1R5G5B5. Each channel loses its low bits and the
-	* shader reads it back with the bits repeated (5 bits: v << 3 | v >> 2; 4 bits: v * 17). The pixels whose packed
-	* colour is magenta (0x7C1F, 0xF0F) are cleared.
-	*
-	* @param {Uint8ClampedArray|Uint8Array} data RGBA pixels, changed in place
-	* @param {boolean} alpha A4R4G4B4
-	*/
-	Texture.quantize16 = function quantize16(data, alpha) {
-		const n = data.length;
-		if (alpha) {
-			for (let i = 0; i < n; i += 4) {
-				const r = data[i] >> 4;
-				const g = data[i + 1] >> 4;
-				const b = data[i + 2] >> 4;
-				if (r === 15 && g === 0 && b === 15) {
-					data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-					continue;
-				}
-				data[i] = r * 17;
-				data[i + 1] = g * 17;
-				data[i + 2] = b * 17;
-				data[i + 3] = (data[i + 3] >> 4) * 17;
-			}
-			return;
-		}
-		for (let i = 0; i < n; i += 4) {
-			const r = data[i] >> 3;
-			const g = data[i + 1] >> 3;
-			const b = data[i + 2] >> 3;
-			if (r === 31 && g === 0 && b === 31) {
-				data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-				continue;
-			}
-			data[i] = r << 3 | r >> 2;
-			data[i + 1] = g << 3 | g >> 2;
-			data[i + 2] = b << 3 | b >> 2;
-			data[i + 3] = data[i + 3] & 128 ? 255 : 0;
-		}
-	};
-	/**
-	* Texture.quantize16 on a canvas
-	*
-	* @param {HTMLCanvasElement} canvas
-	* @param {boolean} alpha A4R4G4B4
-	*/
-	Texture.toClientFormat = function toClientFormat(canvas, alpha) {
-		const ctx = canvas.getContext("2d", { willReadFrequently: true });
-		const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-		Texture.quantize16(imageData.data, alpha);
-		ctx.putImageData(imageData, 0, 0);
-	};
-	/**
-	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
-	*
-	* @param {string|ArrayBuffer} data
-	* @param {object} options
-	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
-	*/
-	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
-		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
-			try {
-				const tga = new Targa();
-				tga.load(new Uint8Array(data));
-				const canvas = document.createElement("canvas");
-				canvas.width = tga.header.width;
-				canvas.height = tga.header.height;
-				const ctx = canvas.getContext("2d", { willReadFrequently: true });
-				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
-				promoteZeroAlphaRgbToAlpha(imageData.data);
-				ctx.putImageData(imageData, 0, 0);
-				oncomplete.call(canvas, true);
-			} catch (e) {
-				console.error(e.message);
-				oncomplete.call(null, false);
-			}
-			return;
-		}
-		Texture.load(data, oncomplete);
-	};
-}));
 // src/Core/MemoryManager.js
 var _memory, _rememberTime, _lastCheckTick, _cleanUpInterval, _cleaningInProgress, _cleanIndex, _filesToClean, MemoryManager;
 var init_MemoryManager = __esmMin((() => {
 	init_MemoryItem();
 	init_Configs();
 	init_PerfProbe();
-	init_Texture();
 	_memory = {};
 	_rememberTime = Configs.get("memoryCacheTTL", 3e5);
 	_lastCheckTick = 0;
@@ -14425,9 +13089,7 @@ var init_MemoryManager = __esmMin((() => {
 						}
 					}
 					break;
-				default: if (file.match && file.match(/^blob:/)) {
-					if (!Texture.releaseBlob(file)) URL.revokeObjectURL(file);
-				}
+				default: if (file.match && file.match(/^blob:/)) URL.revokeObjectURL(file);
 			}
 			delete _memory[filename];
 		};
@@ -82993,6 +81655,37 @@ var init_Graphics = __esmMin((() => {
 	GraphicsSettings = Preferences.get("Graphics", defaultGraphicsSettings, 1.1);
 	GraphicsSettings.defaults = cleanDefaults;
 }));
+// src/Utils/wasmLoader.js
+var base64ToUint8Array, createWasmLoader;
+var init_wasmLoader = __esmMin((() => {
+	base64ToUint8Array = (base64) => {
+		const binaryString = atob(base64);
+		const len = binaryString.length;
+		const bytes = new Uint8Array(len);
+		for (let i = 0; i < len; ++i) bytes[i] = binaryString.charCodeAt(i);
+		return bytes;
+	};
+	createWasmLoader = (base64, name, imports = {}) => {
+		let instance = null;
+		let failed = false;
+		return () => {
+			if (instance) return instance;
+			if (failed) return null;
+			if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
+				failed = true;
+				return null;
+			}
+			try {
+				instance = new WebAssembly.Instance(new WebAssembly.Module(base64ToUint8Array(base64)), imports);
+				return instance;
+			} catch (e) {
+				failed = true;
+				console.warn(`Loaderswasm${name} - Failed to instantiate WASM module`, e);
+				return null;
+			}
+		};
+	};
+}));
 // src/Loaders/wasm/paletteConvert.js
 var PALETTE_CONVERT_WASM_BASE64, getPaletteConvertWasm;
 var init_paletteConvert = __esmMin((() => {
@@ -87206,6 +85899,1175 @@ var init_VerticalFlip$2 = __esmMin((() => {
 var VerticalFlip_default;
 var init_VerticalFlip$1 = __esmMin((() => {
 	VerticalFlip_default = "#version 300 es\r\nprecision highp float;\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uTexture;\r\nvoid main() {\r\n	fragColor = texture(uTexture, vec2(vTextureCoord.x, 1.0 - vTextureCoord.y));\r\n}";
+}));
+// src/Loaders/wasm/targa.js
+var TARGA_WASM_BASE64, getTargaWasm;
+var init_targa = __esmMin((() => {
+	init_wasmLoader();
+	TARGA_WASM_BASE64 = "AGFzbQEAAAABCgFgBX9/f39/AX8DAgEABQMBAAEHFgIGbWVtb3J5AgAJZGVjb2RlUkxFAAAKuwIBuAIBCn9BACEFQQAhDAJAA0AgDCADTw0BQQAhBiAFIAJJBEAgACAFai0AACEGCyAFQQFqIQUgBkH/AHEhByAHQQFqIQcgBkGAAXEEQCAFIQsgACALaiEKIAUgBGohBSAMIAcgBGxqIANLBEBBfw8LQQAhCQJAA0AgCSAHTw0BIAwgA08NAUEAIQgCQANAIAggBE8NASAMIANPDQFBACEOIAsgCGogAkkEQCAKIAhqLQAAIQ4LIAEgDGogDjoAACAMQQFqIQwgCEEBaiEIDAALCyAJQQFqIQkMAAsLBSAHIARsIQ1BACEIAkADQCAIIA1PDQEgDCADTw0BQQAhDiAFIAJJBEAgACAFai0AACEOCyABIAxqIA46AAAgBUEBaiEFIAxBAWohDCAIQQFqIQgMAAsLCwwACwsgDAs=";
+	getTargaWasm = createWasmLoader(TARGA_WASM_BASE64, "targa");
+}));
+// src/Loaders/Targa.js
+/**
+* Check the header of TGA file to detect errors
+*
+* @param {object} tga header structure
+* @throws Error
+*/
+function checkHeader(header) {
+	if (header.imageType === Targa.Type.NO_DATA) throw new Error("Targa::checkHeader() - No data");
+	if (header.hasColorMap) {
+		if (header.colorMapLength > 256 || header.colorMapDepth !== 24 || header.colorMapType !== 1) throw new Error("Targa::checkHeader() - Invalid colormap for indexed type");
+	} else if (header.colorMapType) throw new Error("Targa::checkHeader() - Why does the image contain a palette ?");
+	if (header.width <= 0 || header.height <= 0) throw new Error("Targa::checkHeader() - Invalid image size");
+	if (header.pixelDepth !== 8 && header.pixelDepth !== 16 && header.pixelDepth !== 24 && header.pixelDepth !== 32) throw new Error(`Targa::checkHeader() - Invalid pixel size "${header.pixelDepth}"`);
+}
+/**
+* Decode RLE compression
+*
+* @param {Uint8Array} data
+* @param {number} offset in data to start loading RLE
+* @param {number} pixel count
+* @param {number} output buffer size
+*/
+function decodeRLE(data, offset, pixelSize, outputSize) {
+	let pos, c, count, i;
+	const output = new Uint8Array(outputSize);
+	const pixels = new Uint8Array(pixelSize);
+	pos = 0;
+	while (pos < outputSize) {
+		c = data[offset++];
+		count = (c & 127) + 1;
+		if (c & 128) {
+			for (i = 0; i < pixelSize; ++i) pixels[i] = data[offset++];
+			if (pos + count * pixelSize > outputSize) throw new RangeError("Targa: RLE packet exceeds image size");
+			for (i = 0; i < count; ++i) {
+				output.set(pixels, pos);
+				pos += pixelSize;
+			}
+		} else {
+			count *= pixelSize;
+			for (i = 0; i < count; ++i) output[pos++] = data[offset++];
+		}
+	}
+	return output;
+}
+var Targa;
+var init_Targa = __esmMin((() => {
+	init_targa();
+	Targa = class Targa {
+		constructor() {}
+		/**
+		* @var {object} TGA type constants
+		*/
+		static Type = {
+			NO_DATA: 0,
+			INDEXED: 1,
+			RGB: 2,
+			GREY: 3,
+			RLE_INDEXED: 9,
+			RLE_RGB: 10,
+			RLE_GREY: 11
+		};
+		/**
+		* @var {object} TGA origin constants
+		*/
+		static Origin = {
+			BOTTOM_LEFT: 0,
+			BOTTOM_RIGHT: 1,
+			TOP_LEFT: 2,
+			TOP_RIGHT: 3,
+			SHIFT: 4,
+			MASK: 48
+		};
+		/**
+		* Open a targa file using XHR, be aware with Cross Domain files...
+		*
+		* @param {string} path - Path of the filename to load
+		* @param {function} callback - callback to trigger when the file is loaded
+		*/
+		open(path, callback) {
+			const tga = this;
+			const req = new XMLHttpRequest();
+			req.responseType = "arraybuffer";
+			req.open("GET", path, true);
+			req.onload = function() {
+				if (this.status === 200) {
+					tga.load(new Uint8Array(req.response));
+					if (callback) callback.call(tga);
+				}
+			};
+			req.send(null);
+		}
+		/**
+		* Load and parse a TGA file
+		*
+		* @param {Uint8Array} data - TGA file buffer array
+		*/
+		load(data) {
+			let offset = 0;
+			if (data.length < 18) throw new Error("Targa::load() - Not enough data to contain header");
+			this.header = {
+				idLength: data[offset++],
+				colorMapType: data[offset++],
+				imageType: data[offset++],
+				colorMapIndex: data[offset++] | data[offset++] << 8,
+				colorMapLength: data[offset++] | data[offset++] << 8,
+				colorMapDepth: data[offset++],
+				offsetX: data[offset++] | data[offset++] << 8,
+				offsetY: data[offset++] | data[offset++] << 8,
+				width: data[offset++] | data[offset++] << 8,
+				height: data[offset++] | data[offset++] << 8,
+				pixelDepth: data[offset++],
+				flags: data[offset++]
+			};
+			this.header.hasEncoding = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.RLE_RGB || this.header.imageType === Targa.Type.RLE_GREY;
+			this.header.hasColorMap = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.INDEXED;
+			this.header.isGreyColor = this.header.imageType === Targa.Type.RLE_GREY || this.header.imageType === Targa.Type.GREY;
+			checkHeader(this.header);
+			offset += this.header.idLength;
+			if (offset >= data.length) throw new Error("Targa::load() - No data");
+			if (this.header.hasColorMap) {
+				const colorMapSize = this.header.colorMapLength * (this.header.colorMapDepth >> 3);
+				this.palette = data.subarray(offset, offset + colorMapSize);
+				offset += colorMapSize;
+			}
+			const pixelSize = this.header.pixelDepth >> 3;
+			const imageSize = this.header.width * this.header.height;
+			const pixelTotal = imageSize * pixelSize;
+			if (this.header.hasEncoding) this.imageData = this.decodeRLEData(data, offset, pixelSize, pixelTotal);
+			else this.imageData = data.subarray(offset, offset + (this.header.hasColorMap ? imageSize : pixelTotal));
+		}
+		/**
+		* Decode RLE data using WASM if available, otherwise JS fallback
+		*/
+		decodeRLEData(data, offset, pixelSize, outputSize) {
+			const wasm = getTargaWasm();
+			if (wasm && wasm.exports.decodeRLE) {
+				const memory = wasm.exports.memory;
+				const srcPtr = 0;
+				const maxNeeded = outputSize + Math.ceil(outputSize / pixelSize);
+				const srcBytes = Math.min(Math.max(0, data.length - offset), maxNeeded);
+				const dstPtr = srcBytes + 3 & -4;
+				const totalBytesNeeded = dstPtr + outputSize;
+				if (memory.buffer.byteLength < totalBytesNeeded) try {
+					memory.grow(Math.ceil((totalBytesNeeded - memory.buffer.byteLength) / 65536));
+				} catch (_e) {
+					return decodeRLE(data, offset, pixelSize, outputSize);
+				}
+				new Uint8Array(memory.buffer, srcPtr, srcBytes).set(data.subarray(offset, offset + srcBytes));
+				const bytesWritten = wasm.exports.decodeRLE(srcPtr, dstPtr, srcBytes, outputSize, pixelSize);
+				if (bytesWritten < 0) throw new RangeError("Targa: RLE packet exceeds image size");
+				if (bytesWritten >= outputSize) return new Uint8Array(new Uint8Array(memory.buffer, dstPtr, outputSize));
+				const out = new Uint8Array(outputSize);
+				out.set(new Uint8Array(memory.buffer, dstPtr, bytesWritten));
+				return out;
+			}
+			return decodeRLE(data, offset, pixelSize, outputSize);
+		}
+		/**
+		* Return a ImageData object from a TGA file
+		*
+		* @param {object} imageData - Optional ImageData to work with
+		* @returns {object} imageData
+		*/
+		getImageData(imageData) {
+			const width = this.header.width;
+			const height = this.header.height;
+			if (!imageData) imageData = {
+				width,
+				height,
+				data: new Uint8ClampedArray(width * height * 4)
+			};
+			const origin = (this.header.flags & Targa.Origin.MASK) >> Targa.Origin.SHIFT;
+			let x_start, x_step, x_end, y_start, y_step, y_end;
+			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.TOP_RIGHT) {
+				y_start = 0;
+				y_step = 1;
+				y_end = height;
+			} else {
+				y_start = height - 1;
+				y_step = -1;
+				y_end = -1;
+			}
+			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.BOTTOM_LEFT) {
+				x_start = 0;
+				x_step = 1;
+				x_end = width;
+			} else {
+				x_start = width - 1;
+				x_step = -1;
+				x_end = -1;
+			}
+			const data = imageData.data;
+			const input = this.imageData;
+			const buffer32 = new Uint32Array(data.buffer);
+			let i = 0;
+			switch (this.header.pixelDepth) {
+				case 8:
+					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const v = input[i++];
+							buffer32[rowOffset + x] = 255 << 24 | v << 16 | v << 8 | v;
+						}
+					}
+					else {
+						const colormap = this.palette;
+						for (let y = y_start; y !== y_end; y += y_step) {
+							const rowOffset = y * width;
+							for (let x = x_start; x !== x_end; x += x_step) {
+								const idx = input[i++] * 3;
+								const b = colormap[idx + 0];
+								const g = colormap[idx + 1];
+								const r = colormap[idx + 2];
+								buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
+							}
+						}
+					}
+					break;
+				case 16:
+					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const intensity = input[i++];
+							const alpha = input[i++];
+							buffer32[rowOffset + x] = alpha << 24 | intensity << 16 | intensity << 8 | intensity;
+						}
+					}
+					else for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const color = input[i] | input[i + 1] << 8;
+							i += 2;
+							const r = (color & 31744) >> 7;
+							const g = (color & 992) >> 2;
+							const b = (color & 31) << 3;
+							const a = color & 32768 ? 255 : 0;
+							buffer32[rowOffset + x] = a << 24 | b << 16 | g << 8 | r;
+						}
+					}
+					break;
+				case 24:
+					for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const b = input[i++];
+							const g = input[i++];
+							const r = input[i++];
+							buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
+						}
+					}
+					break;
+				case 32: {
+					const MAGENTA_MASK = 0xff00ff;
+					const PIXEL_MASK = 0xffffff;
+					for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const pixel = input[i + 3] << 24 | input[i] << 16 | input[i + 1] << 8 | input[i + 2];
+							i += 4;
+							buffer32[rowOffset + x] = (pixel & PIXEL_MASK) === MAGENTA_MASK ? 0 : pixel;
+						}
+					}
+					break;
+				}
+			}
+			return imageData;
+		}
+		/**
+		* Return a canvas with the TGA render on it
+		*
+		* @returns {object} CanvasElement
+		*/
+		getCanvas() {
+			const canvas = document.createElement("canvas");
+			const ctx = canvas.getContext("2d");
+			const imageData = ctx.createImageData(this.header.width, this.header.height);
+			canvas.width = this.header.width;
+			canvas.height = this.header.height;
+			ctx.putImageData(this.getImageData(imageData), 0, 0);
+			return canvas;
+		}
+		/**
+		* Return a dataURI of the TGA file
+		*
+		* @param {string} type - Optional image content-type to output (default: image/png)
+		* @returns {string} url
+		*/
+		getDataURL(type) {
+			return this.getCanvas().toDataURL(type || "image/png");
+		}
+	};
+}));
+// src/Vendors/libgif.js
+var bitsToNum, byteToBitArr, Stream, lzwDecode, parseGIF, SuperGif;
+var init_libgif = __esmMin((() => {
+	bitsToNum = function(ba) {
+		return ba.reduce(function(s, n) {
+			return s * 2 + n;
+		}, 0);
+	};
+	byteToBitArr = function(bite) {
+		var a = [];
+		for (var i = 7; i >= 0; i--) a.push(!!(bite & 1 << i));
+		return a;
+	};
+	Stream = function(data) {
+		this.data = data;
+		this.len = this.data.length;
+		this.pos = 0;
+		this.readByte = function() {
+			if (this.pos >= this.data.length) throw new Error("Attempted to read past end of stream.");
+			if (data instanceof Uint8Array) return data[this.pos++];
+			else return data.charCodeAt(this.pos++) & 255;
+		};
+		this.readBytes = function(n) {
+			var bytes = [];
+			for (var i = 0; i < n; i++) bytes.push(this.readByte());
+			return bytes;
+		};
+		this.read = function(n) {
+			var s = "";
+			for (var i = 0; i < n; i++) s += String.fromCharCode(this.readByte());
+			return s;
+		};
+		this.readUnsigned = function() {
+			var a = this.readBytes(2);
+			return (a[1] << 8) + a[0];
+		};
+	};
+	lzwDecode = function(minCodeSize, data) {
+		var pos = 0;
+		var readCode = function(size) {
+			var code = 0;
+			for (var i = 0; i < size; i++) {
+				if (data.charCodeAt(pos >> 3) & 1 << (pos & 7)) code |= 1 << i;
+				pos++;
+			}
+			return code;
+		};
+		var output = [];
+		var clearCode = 1 << minCodeSize;
+		var eoiCode = clearCode + 1;
+		var codeSize = minCodeSize + 1;
+		var dict = [];
+		var clear = function() {
+			dict = [];
+			codeSize = minCodeSize + 1;
+			for (var i = 0; i < clearCode; i++) dict[i] = [i];
+			dict[clearCode] = [];
+			dict[eoiCode] = null;
+		};
+		var code;
+		var last;
+		while (true) {
+			last = code;
+			code = readCode(codeSize);
+			if (code === clearCode) {
+				clear();
+				continue;
+			}
+			if (code === eoiCode) break;
+			if (code < dict.length) {
+				if (last !== clearCode) dict.push(dict[last].concat(dict[code][0]));
+			} else {
+				if (code !== dict.length) throw new Error("Invalid LZW code.");
+				dict.push(dict[last].concat(dict[last][0]));
+			}
+			output.push.apply(output, dict[code]);
+			if (dict.length === 1 << codeSize && codeSize < 12) codeSize++;
+		}
+		return output;
+	};
+	parseGIF = function(st, handler) {
+		handler || (handler = {});
+		var parseCT = function(entries) {
+			var ct = [];
+			for (var i = 0; i < entries; i++) ct.push(st.readBytes(3));
+			return ct;
+		};
+		var readSubBlocks = function() {
+			var size, data = "";
+			do {
+				size = st.readByte();
+				data += st.read(size);
+			} while (size !== 0);
+			return data;
+		};
+		var parseHeader = function() {
+			var hdr = {};
+			hdr.sig = st.read(3);
+			hdr.ver = st.read(3);
+			if (hdr.sig !== "GIF") throw new Error("Not a GIF file.");
+			hdr.width = st.readUnsigned();
+			hdr.height = st.readUnsigned();
+			var bits = byteToBitArr(st.readByte());
+			hdr.gctFlag = bits.shift();
+			hdr.colorRes = bitsToNum(bits.splice(0, 3));
+			hdr.sorted = bits.shift();
+			hdr.gctSize = bitsToNum(bits.splice(0, 3));
+			hdr.bgColor = st.readByte();
+			hdr.pixelAspectRatio = st.readByte();
+			if (hdr.gctFlag) hdr.gct = parseCT(1 << hdr.gctSize + 1);
+			handler.hdr && handler.hdr(hdr);
+		};
+		var parseExt = function(block) {
+			var parseGCExt = function(block) {
+				st.readByte();
+				var bits = byteToBitArr(st.readByte());
+				block.reserved = bits.splice(0, 3);
+				block.disposalMethod = bitsToNum(bits.splice(0, 3));
+				block.userInput = bits.shift();
+				block.transparencyGiven = bits.shift();
+				block.delayTime = st.readUnsigned();
+				block.transparencyIndex = st.readByte();
+				block.terminator = st.readByte();
+				handler.gce && handler.gce(block);
+			};
+			var parseComExt = function(block) {
+				block.comment = readSubBlocks();
+				handler.com && handler.com(block);
+			};
+			var parsePTExt = function(block) {
+				st.readByte();
+				block.ptHeader = st.readBytes(12);
+				block.ptData = readSubBlocks();
+				handler.pte && handler.pte(block);
+			};
+			var parseAppExt = function(block) {
+				var parseNetscapeExt = function(block) {
+					st.readByte();
+					block.unknown = st.readByte();
+					block.iterations = st.readUnsigned();
+					block.terminator = st.readByte();
+					handler.app && handler.app.NETSCAPE && handler.app.NETSCAPE(block);
+				};
+				var parseUnknownAppExt = function(block) {
+					block.appData = readSubBlocks();
+					handler.app && handler.app[block.identifier] && handler.app[block.identifier](block);
+				};
+				st.readByte();
+				block.identifier = st.read(8);
+				block.authCode = st.read(3);
+				switch (block.identifier) {
+					case "NETSCAPE":
+						parseNetscapeExt(block);
+						break;
+					default: parseUnknownAppExt(block);
+				}
+			};
+			var parseUnknownExt = function(block) {
+				block.data = readSubBlocks();
+				handler.unknown && handler.unknown(block);
+			};
+			block.label = st.readByte();
+			switch (block.label) {
+				case 249:
+					block.extType = "gce";
+					parseGCExt(block);
+					break;
+				case 254:
+					block.extType = "com";
+					parseComExt(block);
+					break;
+				case 1:
+					block.extType = "pte";
+					parsePTExt(block);
+					break;
+				case 255:
+					block.extType = "app";
+					parseAppExt(block);
+					break;
+				default:
+					block.extType = "unknown";
+					parseUnknownExt(block);
+			}
+		};
+		var parseImg = function(img) {
+			var deinterlace = function(pixels, width) {
+				var newPixels = new Array(pixels.length);
+				var rows = pixels.length / width;
+				var cpRow = function(toRow, fromRow) {
+					var fromPixels = pixels.slice(fromRow * width, (fromRow + 1) * width);
+					newPixels.splice.apply(newPixels, [toRow * width, width].concat(fromPixels));
+				};
+				var offsets = [
+					0,
+					4,
+					2,
+					1
+				];
+				var steps = [
+					8,
+					8,
+					4,
+					2
+				];
+				var fromRow = 0;
+				for (var pass = 0; pass < 4; pass++) for (var toRow = offsets[pass]; toRow < rows; toRow += steps[pass]) {
+					cpRow(toRow, fromRow);
+					fromRow++;
+				}
+				return newPixels;
+			};
+			img.leftPos = st.readUnsigned();
+			img.topPos = st.readUnsigned();
+			img.width = st.readUnsigned();
+			img.height = st.readUnsigned();
+			var bits = byteToBitArr(st.readByte());
+			img.lctFlag = bits.shift();
+			img.interlaced = bits.shift();
+			img.sorted = bits.shift();
+			img.reserved = bits.splice(0, 2);
+			img.lctSize = bitsToNum(bits.splice(0, 3));
+			if (img.lctFlag) img.lct = parseCT(1 << img.lctSize + 1);
+			img.lzwMinCodeSize = st.readByte();
+			var lzwData = readSubBlocks();
+			img.pixels = lzwDecode(img.lzwMinCodeSize, lzwData);
+			if (img.interlaced) img.pixels = deinterlace(img.pixels, img.width);
+			handler.img && handler.img(img);
+		};
+		var parseBlock = function() {
+			var block = {};
+			block.sentinel = st.readByte();
+			switch (String.fromCharCode(block.sentinel)) {
+				case "!":
+					block.type = "ext";
+					parseExt(block);
+					break;
+				case ",":
+					block.type = "img";
+					parseImg(block);
+					break;
+				case ";":
+					block.type = "eof";
+					handler.eof && handler.eof(block);
+					break;
+				default: throw new Error("Unknown block: 0x" + block.sentinel.toString(16));
+			}
+			if (block.type !== "eof") setTimeout(parseBlock, 0);
+		};
+		var parse = function() {
+			parseHeader();
+			setTimeout(parseBlock, 0);
+		};
+		parse();
+	};
+	SuperGif = function(opts) {
+		var options = {
+			vp_l: 0,
+			vp_t: 0,
+			vp_w: null,
+			vp_h: null,
+			c_w: null,
+			c_h: null
+		};
+		for (var i in opts) options[i] = opts[i];
+		if (options.vp_w && options.vp_h) options.is_vp = true;
+		var stream;
+		var hdr;
+		var loadError = null;
+		var loading = false;
+		var transparency = null;
+		var delay = null;
+		var disposalMethod = null;
+		var disposalRestoreFromIdx = null;
+		var lastDisposalMethod = null;
+		var frame = null;
+		var lastImg = null;
+		var playing = true;
+		var forward = true;
+		var ctx_scaled = false;
+		var frames = [];
+		var frameOffsets = [];
+		var gif = options.gif;
+		if (typeof options.auto_play == "undefined") options.auto_play = !gif.getAttribute("rel:auto_play") || gif.getAttribute("rel:auto_play") == "1";
+		var onEndListener = options.hasOwnProperty("on_end") ? options.on_end : null;
+		var loopDelay = options.hasOwnProperty("loop_delay") ? options.loop_delay : 0;
+		var overrideLoopMode = options.hasOwnProperty("loop_mode") ? options.loop_mode : "auto";
+		var drawWhileLoading = options.hasOwnProperty("draw_while_loading") ? options.draw_while_loading : true;
+		var showProgressBar = drawWhileLoading ? options.hasOwnProperty("show_progress_bar") ? options.show_progress_bar : true : false;
+		var progressBarHeight = options.hasOwnProperty("progressbar_height") ? options.progressbar_height : 25;
+		var progressBarBackgroundColor = options.hasOwnProperty("progressbar_background_color") ? options.progressbar_background_color : "rgba(255,255,255,0.4)";
+		var progressBarForegroundColor = options.hasOwnProperty("progressbar_foreground_color") ? options.progressbar_foreground_color : "rgba(255,0,22,.8)";
+		var clear = function() {
+			transparency = null;
+			delay = null;
+			lastDisposalMethod = disposalMethod;
+			disposalMethod = null;
+			frame = null;
+		};
+		var doParse = function() {
+			try {
+				parseGIF(stream, handler);
+			} catch (err) {
+				doLoadError("parse");
+			}
+		};
+		var setSizes = function(w, h) {
+			canvas.width = w * get_canvas_scale();
+			canvas.height = h * get_canvas_scale();
+			toolbar.style.minWidth = w * get_canvas_scale() + "px";
+			tmpCanvas.width = w;
+			tmpCanvas.height = h;
+			tmpCanvas.style.width = w + "px";
+			tmpCanvas.style.height = h + "px";
+			tmpCanvas.getContext("2d", { willReadFrequently: true }).setTransform(1, 0, 0, 1, 0, 0);
+		};
+		var setFrameOffset = function(frame, offset) {
+			if (!frameOffsets[frame]) {
+				frameOffsets[frame] = offset;
+				return;
+			}
+			if (typeof offset.x !== "undefined") frameOffsets[frame].x = offset.x;
+			if (typeof offset.y !== "undefined") frameOffsets[frame].y = offset.y;
+		};
+		var doShowProgress = function(pos, length, draw) {
+			if (draw && showProgressBar) {
+				var height = progressBarHeight;
+				var left, mid, top, width;
+				if (options.is_vp) {
+					if (!ctx_scaled) {
+						top = options.vp_t + options.vp_h - height;
+						height = height;
+						left = options.vp_l;
+						mid = left + pos / length * options.vp_w;
+						width = canvas.width;
+					} else {
+						top = (options.vp_t + options.vp_h - height) / get_canvas_scale();
+						height = height / get_canvas_scale();
+						left = options.vp_l / get_canvas_scale();
+						mid = left + pos / length * (options.vp_w / get_canvas_scale());
+						width = canvas.width / get_canvas_scale();
+					}
+				} else {
+					top = (canvas.height - height) / (ctx_scaled ? get_canvas_scale() : 1);
+					mid = pos / length * canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
+					width = canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
+					height /= ctx_scaled ? get_canvas_scale() : 1;
+				}
+				ctx.fillStyle = progressBarBackgroundColor;
+				ctx.fillRect(mid, top, width - mid, height);
+				ctx.fillStyle = progressBarForegroundColor;
+				ctx.fillRect(0, top, mid, height);
+			}
+		};
+		var doLoadError = function(originOfError) {
+			var drawError = function() {
+				ctx.fillStyle = "black";
+				ctx.fillRect(0, 0, options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
+				ctx.strokeStyle = "red";
+				ctx.lineWidth = 3;
+				ctx.moveTo(0, 0);
+				ctx.lineTo(options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
+				ctx.moveTo(0, options.c_h ? options.c_h : hdr.height);
+				ctx.lineTo(options.c_w ? options.c_w : hdr.width, 0);
+				ctx.stroke();
+			};
+			loadError = originOfError;
+			hdr = {
+				width: gif.width,
+				height: gif.height
+			};
+			frames = [];
+			drawError();
+		};
+		var doHdr = function(_hdr) {
+			hdr = _hdr;
+			setSizes(hdr.width, hdr.height);
+		};
+		var doGCE = function(gce) {
+			pushFrame();
+			clear();
+			transparency = gce.transparencyGiven ? gce.transparencyIndex : null;
+			delay = gce.delayTime;
+			disposalMethod = gce.disposalMethod;
+		};
+		var pushFrame = function() {
+			if (!frame) return;
+			frames.push({
+				data: frame.getImageData(0, 0, hdr.width, hdr.height),
+				delay
+			});
+			frameOffsets.push({
+				x: 0,
+				y: 0
+			});
+		};
+		var doImg = function(img) {
+			if (!frame) frame = tmpCanvas.getContext("2d", { willReadFrequently: true });
+			var currIdx = frames.length;
+			var ct = img.lctFlag ? img.lct : hdr.gct;
+			if (currIdx > 0) {
+				if (lastDisposalMethod === 3) {
+					if (disposalRestoreFromIdx !== null) frame.putImageData(frames[disposalRestoreFromIdx].data, 0, 0);
+					else frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
+				} else disposalRestoreFromIdx = currIdx - 1;
+				if (lastDisposalMethod === 2) frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
+			}
+			var imgData = frame.getImageData(img.leftPos, img.topPos, img.width, img.height);
+			img.pixels.forEach(function(pixel, i) {
+				if (pixel !== transparency) {
+					imgData.data[i * 4 + 0] = ct[pixel][0];
+					imgData.data[i * 4 + 1] = ct[pixel][1];
+					imgData.data[i * 4 + 2] = ct[pixel][2];
+					imgData.data[i * 4 + 3] = 255;
+				}
+			});
+			frame.putImageData(imgData, img.leftPos, img.topPos);
+			if (!ctx_scaled) {
+				ctx.scale(get_canvas_scale(), get_canvas_scale());
+				ctx_scaled = true;
+			}
+			if (drawWhileLoading) {
+				ctx.drawImage(tmpCanvas, 0, 0);
+				drawWhileLoading = options.auto_play;
+			}
+			lastImg = img;
+		};
+		var player = function() {
+			var i = -1;
+			var iterationCount = 0;
+			/**
+			* Gets the index of the frame "up next".
+			* @returns {number}
+			*/
+			var getNextFrameNo = function() {
+				return (i + (forward ? 1 : -1) + frames.length) % frames.length;
+			};
+			var stepFrame = function(amount) {
+				i = i + amount;
+				putFrame();
+			};
+			var step = function() {
+				var stepping = false;
+				var completeLoop = function() {
+					if (onEndListener !== null) onEndListener(gif);
+					iterationCount++;
+					if (overrideLoopMode !== false || iterationCount < 0) doStep();
+					else {
+						stepping = false;
+						playing = false;
+					}
+				};
+				var doStep = function() {
+					stepping = playing;
+					if (!stepping) return;
+					stepFrame(1);
+					var delay = frames[i].delay * 10;
+					if (!delay) delay = 100;
+					if (getNextFrameNo() === 0) {
+						delay += loopDelay;
+						setTimeout(completeLoop, delay);
+					} else setTimeout(doStep, delay);
+				};
+				return function() {
+					if (!stepping) setTimeout(doStep, 0);
+				};
+			}();
+			var putFrame = function() {
+				var offset;
+				i = parseInt(i, 10);
+				if (i > frames.length - 1) i = 0;
+				if (i < 0) i = 0;
+				offset = frameOffsets[i];
+				tmpCanvas.getContext("2d").putImageData(frames[i].data, offset.x, offset.y);
+				ctx.globalCompositeOperation = "copy";
+				ctx.drawImage(tmpCanvas, 0, 0);
+			};
+			var play = function() {
+				playing = true;
+				step();
+			};
+			var pause = function() {
+				playing = false;
+			};
+			return {
+				init: function() {
+					if (loadError) return;
+					if (!(options.c_w && options.c_h)) ctx.scale(get_canvas_scale(), get_canvas_scale());
+					if (options.auto_play) step();
+					else {
+						i = 0;
+						putFrame();
+					}
+				},
+				step,
+				play,
+				pause,
+				playing,
+				move_relative: stepFrame,
+				current_frame: function() {
+					return i;
+				},
+				length: function() {
+					return frames.length;
+				},
+				move_to: function(frame_idx) {
+					i = frame_idx;
+					putFrame();
+				}
+			};
+		}();
+		var doDecodeProgress = function(draw) {
+			doShowProgress(stream.pos, stream.data.length, draw);
+		};
+		var doNothing = function() {};
+		/**
+		* @param{boolean=} draw Whether to draw progress bar or not; this is not idempotent because of translucency.
+		*                       Note that this means that the text will be unsynchronized with the progress bar on non-frames;
+		*                       but those are typically so small (GCE etc.) that it doesn't really matter. TODO: Do this properly.
+		*/
+		var withProgress = function(fn, draw) {
+			return function(block) {
+				fn(block);
+				doDecodeProgress(draw);
+			};
+		};
+		var handler = {
+			hdr: withProgress(doHdr),
+			gce: withProgress(doGCE),
+			com: withProgress(doNothing),
+			app: { NETSCAPE: withProgress(doNothing) },
+			img: withProgress(doImg, true),
+			eof: function(block) {
+				pushFrame();
+				doDecodeProgress(false);
+				if (!(options.c_w && options.c_h)) {
+					canvas.width = hdr.width * get_canvas_scale();
+					canvas.height = hdr.height * get_canvas_scale();
+				}
+				player.init();
+				loading = false;
+				if (load_callback) load_callback(gif);
+			}
+		};
+		var init = function() {
+			var parent = gif.parentNode;
+			var div = document.createElement("div");
+			canvas = document.createElement("canvas");
+			ctx = canvas.getContext("2d", { willReadFrequently: true });
+			toolbar = document.createElement("div");
+			tmpCanvas = document.createElement("canvas");
+			div.width = canvas.width = gif.width;
+			div.height = canvas.height = gif.height;
+			toolbar.style.minWidth = gif.width + "px";
+			div.className = "jsgif";
+			toolbar.className = "jsgif_toolbar";
+			div.appendChild(canvas);
+			div.appendChild(toolbar);
+			parent.insertBefore(div, gif);
+			parent.removeChild(gif);
+			if (options.c_w && options.c_h) setSizes(options.c_w, options.c_h);
+			initialized = true;
+		};
+		var get_canvas_scale = function() {
+			var scale;
+			if (options.max_width && hdr && hdr.width > options.max_width) scale = options.max_width / hdr.width;
+			else scale = 1;
+			return scale;
+		};
+		var canvas, ctx, toolbar, tmpCanvas;
+		var initialized = false;
+		var load_callback = false;
+		var load_setup = function(callback) {
+			if (loading) return false;
+			if (callback) load_callback = callback;
+			else load_callback = false;
+			loading = true;
+			frames = [];
+			clear();
+			disposalRestoreFromIdx = null;
+			lastDisposalMethod = null;
+			frame = null;
+			lastImg = null;
+			return true;
+		};
+		return {
+			play: player.play,
+			pause: player.pause,
+			move_relative: player.move_relative,
+			move_to: player.move_to,
+			get_playing: function() {
+				return playing;
+			},
+			get_canvas: function() {
+				return canvas;
+			},
+			get_canvas_scale: function() {
+				return get_canvas_scale();
+			},
+			get_loading: function() {
+				return loading;
+			},
+			get_auto_play: function() {
+				return options.auto_play;
+			},
+			get_length: function() {
+				return player.length();
+			},
+			get_current_frame: function() {
+				return player.current_frame();
+			},
+			load_url: function(src, callback) {
+				if (!load_setup(callback)) return;
+				var h = new XMLHttpRequest();
+				h.open("GET", src, true);
+				if ("overrideMimeType" in h) h.overrideMimeType("text/plain; charset=x-user-defined");
+				else if ("responseType" in h) h.responseType = "arraybuffer";
+				else h.setRequestHeader("Accept-Charset", "x-user-defined");
+				h.onloadstart = function() {
+					if (!initialized) init();
+				};
+				h.onload = function(e) {
+					if (this.status != 200) doLoadError("xhr - response");
+					if (!("response" in this)) this.response = new VBArray(this.responseText).toArray().map(String.fromCharCode).join("");
+					var data = this.response;
+					if (data.toString().indexOf("ArrayBuffer") > 0) data = new Uint8Array(data);
+					stream = new Stream(data);
+					setTimeout(doParse, 0);
+				};
+				h.onprogress = function(e) {
+					if (e.lengthComputable) doShowProgress(e.loaded, e.total, true);
+				};
+				h.onerror = function() {
+					doLoadError("xhr");
+				};
+				h.send();
+			},
+			load: function(callback) {
+				this.load_url(gif.getAttribute("rel:animated_src") || gif.src, callback);
+			},
+			load_raw: function(arr, callback) {
+				if (!load_setup(callback)) return;
+				if (!initialized) init();
+				stream = new Stream(arr);
+				setTimeout(doParse, 0);
+			},
+			get_frames: function() {
+				return frames;
+			},
+			set_frame_offset: setFrameOffset
+		};
+	};
+}));
+// src/Utils/Texture.js
+/**
+* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
+* whose entire alpha channel is 0, while leaving alpha-masked images intact.
+*
+* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
+* @return {boolean} True if zero-alpha pixels were promoted
+*/
+function promoteZeroAlphaRgbToAlpha(pixels) {
+	if (!pixels || pixels.length < 4) return false;
+	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
+	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
+	return true;
+}
+var Texture;
+var init_Texture = __esmMin((() => {
+	init_Targa();
+	init_libgif();
+	Texture = {};
+	/**
+	* Texture Constructor
+	*
+	* @param {string|object} data
+	* @param {function} oncomplete callback
+	*/
+	Texture.load = function load(data, oncomplete) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		if (!data) {
+			args.unshift(false);
+			oncomplete.apply(null, args);
+			return;
+		}
+		if (data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				args.unshift(true);
+				oncomplete.apply(tga.getCanvas(), args);
+			} catch (e) {
+				console.error(e.message);
+				args.unshift(false);
+				oncomplete.apply(null, args);
+			}
+			return;
+		}
+		const img = new Image();
+		img.decoding = "async";
+		img.src = data;
+		img.onload = function OnLoadClosure() {
+			if (typeof data === "string" && data.startsWith("blob:")) URL.revokeObjectURL(data);
+			const canvas = document.createElement("canvas");
+			const ctx = canvas.getContext("2d", { willReadFrequently: true });
+			canvas.width = this.width;
+			canvas.height = this.height;
+			ctx.drawImage(this, 0, 0, this.width, this.height);
+			Texture.removeMagenta(canvas);
+			args.unshift(true);
+			oncomplete.apply(canvas, args);
+		};
+		img.onerror = function OnErrorClosure() {
+			if (typeof data === "string" && data.startsWith("blob:")) URL.revokeObjectURL(data);
+			args.unshift(false);
+			oncomplete.apply(null, args);
+		};
+	};
+	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const dummyParent = document.createElement("div");
+		const img = new Image();
+		dummyParent.appendChild(img);
+		img.onload = function() {
+			try {
+				const gif = new SuperGif({
+					gif: img,
+					auto_play: false,
+					vp_w: img.width,
+					vp_h: img.height
+				});
+				gif.load(function() {
+					const frameCount = gif.get_length();
+					const frameWidth = img.width;
+					const frameHeight = img.height;
+					const framesData = gif.get_frames();
+					const frameDelays = [];
+					const fLineCount = Math.ceil(Math.sqrt(frameCount * frameWidth / frameHeight));
+					const spriteSheetWidth = fLineCount * frameWidth;
+					const spriteSheetHeight = Math.ceil(frameCount / fLineCount) * frameHeight;
+					const canvas = document.createElement("canvas");
+					canvas.width = spriteSheetWidth;
+					canvas.height = spriteSheetHeight;
+					const ctx = canvas.getContext("2d", { willReadFrequently: true });
+					for (let i = 0; i < frameCount; i++) {
+						const delay = framesData[i] && framesData[i].delay ? framesData[i].delay : 10;
+						frameDelays.push(delay * 10);
+						gif.move_to(i);
+						const frameCanvas = gif.get_canvas();
+						const row = Math.floor(i / fLineCount);
+						const col = i % fLineCount;
+						ctx.drawImage(frameCanvas, col * frameWidth, row * frameHeight);
+					}
+					Texture.removeMagenta(canvas);
+					canvas.isAnimated = true;
+					canvas.frameDelays = frameDelays;
+					canvas.frameWidth = frameWidth;
+					canvas.frameHeight = frameHeight;
+					canvas.frameCount = frameCount;
+					canvas.framesPerRow = fLineCount;
+					canvas.currentFrame = 0;
+					canvas.lastFrameChange = Date.now();
+					args.unshift(true);
+					callback.apply(canvas, args);
+				});
+			} catch (_e) {
+				args.unshift(false);
+				callback.apply(null, args);
+			}
+		};
+		const blob = new Blob([buffer], { type: "image/gif" });
+		img.src = URL.createObjectURL(blob);
+	};
+	/**
+	* Remove magenta pixels from image
+	*
+	* @param {HTMLElement} canvas
+	*/
+	Texture.removeMagenta = function removeMagenta(canvas) {
+		const w = canvas.width;
+		const h = canvas.height;
+		if (!w || !h) return;
+		const ctx = canvas.getContext("2d", { willReadFrequently: true });
+		const imageData = ctx.getImageData(0, 0, w, h);
+		const data = imageData.data;
+		for (let i = 0; i < data.length; i += 4) if (data[i] >= 248 && data[i + 1] < 8 && data[i + 2] >= 248) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+		ctx.putImageData(imageData, 0, 0);
+	};
+	/**
+	* A world texture's pixels as the client keeps them (TextureCache::Create, CTextureDX12::UploadCopy): a texture
+	* with an alpha channel (TGA, PNG) in A4R4G4B4, any other in A1R5G5B5. Each channel loses its low bits and the
+	* shader reads it back with the bits repeated (5 bits: v << 3 | v >> 2; 4 bits: v * 17). The pixels whose packed
+	* colour is magenta (0x7C1F, 0xF0F) are cleared.
+	*
+	* @param {Uint8ClampedArray|Uint8Array} data RGBA pixels, changed in place
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.quantize16 = function quantize16(data, alpha) {
+		const n = data.length;
+		if (alpha) {
+			for (let i = 0; i < n; i += 4) {
+				const r = data[i] >> 4;
+				const g = data[i + 1] >> 4;
+				const b = data[i + 2] >> 4;
+				if (r === 15 && g === 0 && b === 15) {
+					data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+					continue;
+				}
+				data[i] = r * 17;
+				data[i + 1] = g * 17;
+				data[i + 2] = b * 17;
+				data[i + 3] = (data[i + 3] >> 4) * 17;
+			}
+			return;
+		}
+		for (let i = 0; i < n; i += 4) {
+			const r = data[i] >> 3;
+			const g = data[i + 1] >> 3;
+			const b = data[i + 2] >> 3;
+			if (r === 31 && g === 0 && b === 31) {
+				data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+				continue;
+			}
+			data[i] = r << 3 | r >> 2;
+			data[i + 1] = g << 3 | g >> 2;
+			data[i + 2] = b << 3 | b >> 2;
+			data[i + 3] = data[i + 3] & 128 ? 255 : 0;
+		}
+	};
+	/**
+	* Texture.quantize16 on a canvas
+	*
+	* @param {HTMLCanvasElement} canvas
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.toClientFormat = function toClientFormat(canvas, alpha) {
+		const ctx = canvas.getContext("2d", { willReadFrequently: true });
+		const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+		Texture.quantize16(imageData.data, alpha);
+		ctx.putImageData(imageData, 0, 0);
+	};
+	/**
+	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
+	*
+	* @param {string|ArrayBuffer} data
+	* @param {object} options
+	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
+	*/
+	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
+		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				const canvas = document.createElement("canvas");
+				canvas.width = tga.header.width;
+				canvas.height = tga.header.height;
+				const ctx = canvas.getContext("2d", { willReadFrequently: true });
+				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
+				promoteZeroAlphaRgbToAlpha(imageData.data);
+				ctx.putImageData(imageData, 0, 0);
+				oncomplete.call(canvas, true);
+			} catch (e) {
+				console.error(e.message);
+				oncomplete.call(null, false);
+			}
+			return;
+		}
+		Texture.load(data, oncomplete);
+	};
 }));
 // src/Utils/WebGL.js
 /**
@@ -337346,8 +337208,9 @@ var init_ClientEffectRenderer = __esmMin((() => {
 				return;
 			}
 			if (tick < this.startTick) return;
-			const due = Math.min(Math.floor((tick - this.startTick) / 16) + 1, this.ticks + MAX_CATCH_UP$3);
-			if (due - this.ticks >= MAX_CATCH_UP$3) this.startTick = tick - this.ticks * 16;
+			const target = Math.floor((tick - this.startTick) / 16) + 1;
+			const due = Math.min(target, this.ticks + MAX_CATCH_UP$3);
+			const discarded = target > due;
 			while (this.ticks < due) {
 				this.ticks++;
 				if (!this.effect.IsAlive()) {
@@ -337356,6 +337219,7 @@ var init_ClientEffectRenderer = __esmMin((() => {
 				}
 				this.effect.Update(this.aid);
 			}
+			if (discarded) this.startTick = tick - (this.ticks - 1) * 16;
 			_ticked.add(this.effect);
 		}
 		static init(gl) {
@@ -337408,12 +337272,14 @@ var init_ClientEffectRenderer = __esmMin((() => {
 				return;
 			}
 			if (tick < this.startTick) return;
-			const due = Math.min(Math.floor((tick - this.startTick) / 16) + 1, this.ticks + MAX_CATCH_UP$3);
-			if (due - this.ticks >= MAX_CATCH_UP$3) this.startTick = tick - this.ticks * 16;
+			const target = Math.floor((tick - this.startTick) / 16) + 1;
+			const due = Math.min(target, this.ticks + MAX_CATCH_UP$3);
+			const discarded = target > due;
 			while (this.ticks < due) {
 				this.ticks++;
 				for (const effect of this.effects) effect.Update(0);
 			}
+			if (discarded) this.startTick = tick - (this.ticks - 1) * 16;
 			for (const effect of this.effects) _ticked.add(effect);
 		}
 	};
@@ -485604,14 +485470,7 @@ async function onFileLoaded(data, error, input) {
 					if (PerfProbe.enabled) PerfProbe.endPhase(PerfProbe.PHASE.ASSET_UPLOAD_BMP, t0);
 					return;
 				}
-				if (typeof this.toBlob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") this.toBlob((blob) => {
-					if (blob) {
-						const url = URL.createObjectURL(blob);
-						Texture.retainBlob(url);
-						MemoryManager.set(input.filename, url, error);
-					} else MemoryManager.set(input.filename, this.toDataURL(), error);
-				}, "image/png");
-				else MemoryManager.set(input.filename, this.toDataURL(), error);
+				MemoryManager.set(input.filename, this.toDataURL(), error);
 				if (PerfProbe.enabled) PerfProbe.endPhase(PerfProbe.PHASE.ASSET_UPLOAD_BMP, t0);
 			});
 			return;

@@ -12907,9 +12907,18 @@ var init_Executable = __esmMin((() => {
 	};
 }));
 // src/Core/MemoryItem.js
-var MemoryItem;
+var _cachedTick, MemoryItem;
 var init_MemoryItem = __esmMin((() => {
+	_cachedTick = 0;
 	MemoryItem = class {
+		/**
+		* Update the shared frame tick so hot-path cache reads avoid per-read Date.now() syscalls.
+		*
+		* @param {number} tick
+		*/
+		static setTick(tick) {
+			_cachedTick = tick || 0;
+		}
 		/**
 		* Data of the cached Item
 		* @var mixed
@@ -12943,7 +12952,7 @@ var init_MemoryItem = __esmMin((() => {
 		* @return mixed
 		*/
 		get data() {
-			this.lastTimeUsed = Date.now();
+			this.lastTimeUsed = _cachedTick || Date.now();
 			return this._data;
 		}
 		/**
@@ -14228,6 +14237,25 @@ var init_MemoryManager = __esmMin((() => {
 	_filesToClean = [];
 	MemoryManager = class MemoryManager {
 		/**
+		* Update cached frame tick for MemoryItem.data accesses.
+		*
+		* @param {number} tick
+		*/
+		static setTick = (tick) => {
+			MemoryItem.setTick(tick);
+		};
+		/**
+		* Single-lookup fast path for hot render loops with no callbacks.
+		* Returns undefined when not yet registered in memory (caller must kick off load).
+		*
+		* @param {string} filename
+		* @return mixed
+		*/
+		static getIfLoaded = (filename) => {
+			const item = _memory[filename];
+			return item ? item.data : void 0;
+		};
+		/**
 		* Get back data from memory
 		*
 		* @param {string} filename
@@ -14343,8 +14371,10 @@ var init_MemoryManager = __esmMin((() => {
 			if (matches) ext = matches.toString().toLowerCase();
 			if (file) switch (ext) {
 				case ".spr":
-					if (file.frames) {
-						for (i = 0, count = file.frames.length; i < count; ++i) if (file.frames[i].texture && gl != null && gl.isTexture(file.frames[i].texture)) gl.deleteTexture(file.frames[i].texture);
+					if (file.frames) for (i = 0, count = file.frames.length; i < count; ++i) {
+						const frame = file.frames[i];
+						const tex = "_texture" in frame ? frame._texture : frame.texture;
+						if (tex && gl != null && gl.isTexture(tex)) gl.deleteTexture(tex);
 					}
 					if (file.texture && gl != null && gl.isTexture(file.texture)) gl.deleteTexture(file.texture);
 					if (file._atlasRelease) file._atlasRelease();
@@ -83442,7 +83472,7 @@ var init_Sprite = __esmMin((() => {
 			}
 			return {
 				frames: output,
-				palette: this.palette,
+				palette: this.palette ? this.palette.slice() : null,
 				rgba_index: this.rgba_index,
 				old_rgba_index: this._indexed_count
 			};
@@ -147422,60 +147452,65 @@ var init_Ground$1 = __esmMin((() => {
 }));
 // src/Renderer/SpriteAtlas.js
 /**
-* Pack every frame of a sprite file, tallest first, and upload it.
+* Pack a single sprite frame on demand (avoiding uploading 100-300 unused
+* animation frames when an idle merchant only renders a handful of frames).
 */
-function pack(spr) {
-	spr._atlasGeneration = _generation$4;
-	const placed = [];
-	const owned = [];
-	for (const atlas of [_index$1, _rgba]) {
-		const frames = [];
-		for (let i = 0; i < spr.frames.length; i++) {
-			const frame = spr.frames[i];
-			if (!frame || !!frame.type !== atlas.rgba) continue;
-			frame._atlas = null;
-			if (frame.data && frame.width > 0 && frame.height > 0) frames.push(frame);
-		}
-		if (!frames.length) continue;
-		frames.sort((a, b) => b.height - a.height || b.width - a.width);
-		const layers = /* @__PURE__ */ new Set();
-		const spots = [];
-		for (const frame of frames) {
-			const spot = atlas.place(frame.width + 2, frame.height + 2, layers);
-			if (!spot) continue;
-			spot.frame = frame;
-			spots.push(spot);
-			const size = atlas.size;
-			frame._atlas = {
-				rgba: atlas.rgba,
-				layer: spot.layer,
-				u0: (spot.x + 1) / size,
-				v0: (spot.y + 1) / size,
-				u1: (spot.x + 1 + frame.width) / size,
-				v1: (spot.y + 1 + frame.height) / size
-			};
-		}
-		let start = 0;
-		for (let i = 1; i <= spots.length; i++) if (i === spots.length || spots[i].layer !== spots[start].layer || spots[i].y !== spots[start].y) {
-			atlas.upload(spots.slice(start, i));
-			start = i;
-		}
-		if (layers.size) owned.push({
-			atlas,
-			layers
-		});
-		placed.push(...spots);
-	}
+function packFrame(spr, frame) {
 	const generation = _generation$4;
-	spr._atlasRelease = () => {
-		spr._atlasRelease = null;
-		spr._atlasGeneration = 0;
-		if (generation !== _generation$4) return;
-		for (const { atlas, layers } of owned) atlas.release(layers);
-		for (const spot of placed) spot.frame._atlas = null;
+	if (!frame || !frame.data || frame.width <= 0 || frame.height <= 0) {
+		if (frame) {
+			frame._atlas = null;
+			frame._atlasGen = generation;
+		}
+		return null;
+	}
+	let state = spr._atlasState;
+	if (!state || state.generation !== generation) {
+		state = {
+			generation,
+			indexLayers: /* @__PURE__ */ new Set(),
+			rgbaLayers: /* @__PURE__ */ new Set(),
+			frames: []
+		};
+		spr._atlasState = state;
+		spr._atlasGeneration = generation;
+		spr._atlasRelease = () => {
+			spr._atlasRelease = null;
+			spr._atlasState = null;
+			spr._atlasGeneration = 0;
+			if (generation !== _generation$4) return;
+			if (state.indexLayers.size && _index$1) _index$1.release(state.indexLayers);
+			if (state.rgbaLayers.size && _rgba) _rgba.release(state.rgbaLayers);
+			for (let i = 0; i < state.frames.length; ++i) {
+				state.frames[i]._atlas = null;
+				state.frames[i]._atlasGen = 0;
+			}
+		};
+	}
+	const atlas = frame.type ? _rgba : _index$1;
+	const layers = frame.type ? state.rgbaLayers : state.indexLayers;
+	const spot = atlas.place(frame.width + 2, frame.height + 2, layers);
+	if (!spot) {
+		frame._atlas = null;
+		frame._atlasGen = generation;
+		return null;
+	}
+	atlas.uploadFrame(frame, spot.layer, spot.x, spot.y);
+	const size = atlas.size;
+	const rect = {
+		rgba: atlas.rgba,
+		layer: spot.layer,
+		u0: (spot.x + 1) / size,
+		v0: (spot.y + 1) / size,
+		u1: (spot.x + 1 + frame.width) / size,
+		v1: (spot.y + 1 + frame.height) / size
 	};
+	frame._atlas = rect;
+	frame._atlasGen = generation;
+	state.frames.push(frame);
+	return rect;
 }
-var PALETTE_ROWS, UNIT_INDEX, UNIT_RGBA, UNIT_PALETTES, ArrayAtlas, _gl$6, _generation$4, _index$1, _rgba, _palettes, _paletteRows, _paletteNext, SpriteAtlas;
+var PALETTE_ROWS, UNIT_INDEX, UNIT_RGBA, UNIT_PALETTES, SHELF_BUCKETS, _uploadIndexBuf, _uploadRgbaBuf, ArrayAtlas, _gl$6, _generation$4, _index$1, _rgba, _palettes, _paletteRows, _paletteNext, SpriteAtlas;
 var init_SpriteAtlas = __esmMin((() => {
 	init_Graphics();
 	init_PerfProbe();
@@ -147483,6 +147518,16 @@ var init_SpriteAtlas = __esmMin((() => {
 	UNIT_INDEX = 5;
 	UNIT_RGBA = 6;
 	UNIT_PALETTES = 7;
+	SHELF_BUCKETS = [
+		32,
+		64,
+		128,
+		256,
+		512,
+		2048
+	];
+	_uploadIndexBuf = /* @__PURE__ */ new Uint8Array(65536);
+	_uploadRgbaBuf = /* @__PURE__ */ new Uint32Array(65536);
 	ArrayAtlas = class {
 		/**
 		* @param {WebGL2RenderingContext} gl
@@ -147501,9 +147546,8 @@ var init_SpriteAtlas = __esmMin((() => {
 			this.filter = null;
 			this.use = [];
 			this.layer = -1;
-			this.x = 0;
 			this.y = 0;
-			this.shelf = 0;
+			this.shelves = new Array(SHELF_BUCKETS.length).fill(null);
 			this.allocate(Math.min(layers, this.maxLayers));
 		}
 		/**
@@ -147589,13 +147633,11 @@ var init_SpriteAtlas = __esmMin((() => {
 				layer = newLayer;
 			}
 			this.layer = layer;
-			this.x = 0;
 			this.y = 0;
-			this.shelf = 0;
 			return true;
 		}
 		/**
-		* Find room for a w x h rectangle.
+		* Find room for a w x h rectangle using height-bucketed shelves.
 		*
 		* @param {Set} layers - the layers the file being packed is on; a layer
 		*   joins it (and is counted as used) as soon as the file has a frame on it
@@ -147603,70 +147645,101 @@ var init_SpriteAtlas = __esmMin((() => {
 		*/
 		place(w, h, layers) {
 			if (w > this.size || h > this.size) return null;
-			if (this.layer < 0 && !this.nextLayer()) return null;
-			if (this.x + w > this.size) {
-				this.y += this.shelf;
-				this.x = 0;
-				this.shelf = 0;
+			let bucket = SHELF_BUCKETS.length - 1;
+			for (let i = 0; i < SHELF_BUCKETS.length; ++i) if (h <= SHELF_BUCKETS[i]) {
+				bucket = i;
+				break;
 			}
-			if (this.y + h > this.size) {
+			const stripH = Math.min(this.size, Math.max(h, Math.min(SHELF_BUCKETS[bucket], this.size)));
+			let shelf = this.shelves[bucket];
+			if (shelf && shelf.x + w <= this.size && h <= shelf.height) {
+				const spotLayer = shelf.layer;
+				const spotX = shelf.x;
+				const spotY = shelf.y;
+				shelf.x += w;
+				if (!layers.has(spotLayer)) {
+					layers.add(spotLayer);
+					this.use[spotLayer]++;
+				}
+				return {
+					layer: spotLayer,
+					x: spotX,
+					y: spotY
+				};
+			}
+			if (this.layer < 0 || this.y + stripH > this.size) {
 				if (!this.nextLayer()) return null;
 			}
-			if (!layers.has(this.layer)) {
-				layers.add(this.layer);
-				this.use[this.layer]++;
-			}
-			const spot = {
+			shelf = {
 				layer: this.layer,
-				x: this.x,
-				y: this.y
+				x: w,
+				y: this.y,
+				height: stripH
 			};
-			this.x += w;
-			this.shelf = Math.max(this.shelf, h);
-			return spot;
+			this.y += stripH;
+			this.shelves[bucket] = shelf;
+			if (!layers.has(shelf.layer)) {
+				layers.add(shelf.layer);
+				this.use[shelf.layer]++;
+			}
+			return {
+				layer: shelf.layer,
+				x: 0,
+				y: shelf.y
+			};
 		}
 		/**
 		* A file on these layers was freed.
 		*/
 		release(layers) {
-			for (const layer of layers) if (--this.use[layer] === 0 && layer === this.layer) {
-				this.x = 0;
-				this.y = 0;
-				this.shelf = 0;
+			for (const layer of layers) if (--this.use[layer] === 0) {
+				for (let i = 0; i < this.shelves.length; ++i) if (this.shelves[i] && this.shelves[i].layer === layer) this.shelves[i] = null;
+				if (layer === this.layer) this.y = 0;
 			}
 		}
 		/**
-		* Copy one shelf of a file's frames to the GPU, with a copy of each
-		* frame's edge pixels around it, so sampling past its edge reads what
-		* CLAMP_TO_EDGE read on its own texture.
+		* Copy one frame to the GPU with a 1-px clamped border around it so sampling
+		* past its edge reads what CLAMP_TO_EDGE read on its own texture.
 		*
-		* @param {Array} spots - { frame, layer, x, y } on one shelf, left to right
+		* @param {object} frame
+		* @param {number} layer
+		* @param {number} x
+		* @param {number} y
 		*/
-		upload(spots) {
+		uploadFrame(frame, layer, x, y) {
 			const gl = this.gl;
-			const first = spots[0];
-			const last = spots[spots.length - 1];
-			const left = first.x;
-			const width = last.x + last.frame.width + 2 - left;
-			let height = 0;
-			for (const spot of spots) height = Math.max(height, spot.frame.height + 2);
-			const pixels = this.rgba ? new Uint32Array(width * height) : new Uint8Array(width * height);
-			for (const { frame, x } of spots) {
-				const fw = frame.width;
-				const fh = frame.height;
-				const src = this.rgba ? new Uint32Array(frame.data.buffer, frame.data.byteOffset, fw * fh) : frame.data;
-				const dx = x - left + 1;
-				for (let row = -1; row <= fh; row++) {
-					const srcRow = Math.min(Math.max(row, 0), fh - 1) * fw;
-					const dst = (row + 1) * width + dx;
-					pixels[dst - 1] = src[srcRow];
-					pixels.set(src.subarray(srcRow, srcRow + fw), dst);
-					pixels[dst + fw] = src[srcRow + fw - 1];
+			const fw = frame.width;
+			const fh = frame.height;
+			const width = fw + 2;
+			const height = fh + 2;
+			const needed = width * height;
+			let pixels;
+			if (this.rgba) {
+				if (_uploadRgbaBuf.length < needed) {
+					let cap = _uploadRgbaBuf.length;
+					while (cap < needed) cap *= 2;
+					_uploadRgbaBuf = new Uint32Array(cap);
 				}
+				pixels = _uploadRgbaBuf;
+			} else {
+				if (_uploadIndexBuf.length < needed) {
+					let cap = _uploadIndexBuf.length;
+					while (cap < needed) cap *= 2;
+					_uploadIndexBuf = new Uint8Array(cap);
+				}
+				pixels = _uploadIndexBuf;
+			}
+			const src = this.rgba ? new Uint32Array(frame.data.buffer, frame.data.byteOffset, fw * fh) : frame.data;
+			for (let row = -1; row <= fh; row++) {
+				const srcRow = Math.min(Math.max(row, 0), fh - 1) * fw;
+				const dst = (row + 1) * width + 1;
+				pixels[dst - 1] = src[srcRow];
+				pixels.set(src.subarray(srcRow, srcRow + fw), dst);
+				pixels[dst + fw] = src[srcRow + fw - 1];
 			}
 			gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
 			gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
-			gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, left, first.y, first.layer, width, height, 1, this.rgba ? gl.RGBA : gl.RED, gl.UNSIGNED_BYTE, this.rgba ? new Uint8Array(pixels.buffer) : pixels);
+			gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, x, y, layer, width, height, 1, this.rgba ? gl.RGBA : gl.RED, gl.UNSIGNED_BYTE, this.rgba ? new Uint8Array(pixels.buffer, 0, needed * 4) : pixels.subarray(0, needed));
 		}
 		destroy() {
 			if (this.texture) {
@@ -147708,7 +147781,7 @@ var init_SpriteAtlas = __esmMin((() => {
 			_gl$6 = gl;
 			_generation$4++;
 			_index$1 = new ArrayAtlas(gl, false, 2048, 8, 32);
-			_rgba = new ArrayAtlas(gl, true, 1024, 4, 32);
+			_rgba = new ArrayAtlas(gl, true, 2048, 4, 32);
 			_palettes = gl.createTexture();
 			gl.activeTexture(gl.TEXTURE0 + UNIT_PALETTES);
 			gl.bindTexture(gl.TEXTURE_2D, _palettes);
@@ -147745,22 +147818,21 @@ var init_SpriteAtlas = __esmMin((() => {
 			};
 		}
 		/**
-		* Where a frame is in the atlas, packing its sprite file on first use.
+		* Where a frame is in the atlas, packing just this frame on first use.
 		*
 		* @param {object} spr - compiled sprite file
 		* @param {object} frame - one of spr.frames
 		* @returns {object|null} { rgba, layer, u0, v0, u1, v1 }, or null if it has no room
 		*/
 		static frame(spr, frame) {
-			if (spr._atlasGeneration !== _generation$4) {
-				const packT0 = PerfProbe.enabled ? performance.now() : 0;
-				pack(spr);
-				if (PerfProbe.enabled) {
-					PerfProbe.endPhase(PerfProbe.PHASE.ATLAS_PACK, packT0);
-					PerfProbe.inc(PerfProbe.COUNTER.ATLAS_PACKS);
-				}
+			if (frame._atlasGen === _generation$4) return frame._atlas;
+			const packT0 = PerfProbe.enabled ? performance.now() : 0;
+			const rect = packFrame(spr, frame);
+			if (PerfProbe.enabled) {
+				PerfProbe.endPhase(PerfProbe.PHASE.ATLAS_PACK, packT0);
+				PerfProbe.inc(PerfProbe.COUNTER.ATLAS_PACKS);
 			}
-			return frame._atlas || null;
+			return rect;
 		}
 		/**
 		* The palette texture's row holding a palette, uploading it on first use.
@@ -148318,7 +148390,7 @@ function RecordCanvas3D(isBlendModeOne) {
 	let paletteRow = palette ? SpriteBatch.PALETTE_OWN : SpriteBatch.PALETTE_NONE;
 	let layer = 0;
 	let u0 = 0, v0 = 0, u1 = 1, v1 = 1;
-	if (image.frame && image.spr && image.frame.texture === texture) {
+	if (image.frame && image.spr && (texture === null || image.frame._texture === texture || image.frame.texture === texture)) {
 		const rect = SpriteBatch.atlasFor(image.spr, image.frame);
 		if (rect && rect.rgba === !palette) {
 			source = rect.rgba ? SpriteBatch.SOURCE_RGBA : SpriteBatch.SOURCE_INDEX;
@@ -148335,7 +148407,7 @@ function RecordCanvas3D(isBlendModeOne) {
 					palette = null;
 				}
 			}
-		}
+		} else if (texture === null) texture = image.frame.texture;
 	}
 	image.frame = null;
 	image.spr = null;
@@ -343107,8 +343179,19 @@ var init_ImfNameTable = __esmMin((() => {
 * @returns {string} path of the job's .imf (EquipmentResourceMgr::GetBodyImfName)
 */
 function imfPath(job, sex) {
+	const sexIdx = SEX_NAMES[sex] ? sex : 1;
+	if (typeof job === "number") {
+		const key = job * 4 + sexIdx;
+		let path = _imfPathCache.get(key);
+		if (path === void 0) {
+			const index = job > 3950 ? job - JOB_SPRITE_INDEX_OFFSET : job;
+			path = "data/imf/" + (ImfNameTable[index] || "ÃÊº¸ÀÚ") + "_" + SEX_NAMES[sexIdx] + ".imf";
+			_imfPathCache.set(key, path);
+		}
+		return path;
+	}
 	const index = job > 3950 ? job - JOB_SPRITE_INDEX_OFFSET : job;
-	return "data/imf/" + (ImfNameTable[index] || "ÃÊº¸ÀÚ") + "_" + (SEX_NAMES[sex] || SEX_NAMES[1]) + ".imf";
+	return "data/imf/" + (ImfNameTable[index] || "ÃÊº¸ÀÚ") + "_" + SEX_NAMES[sexIdx] + ".imf";
 }
 /**
 * Layers in the order they are drawn
@@ -343193,7 +343276,7 @@ function frameLayerOrder(imf, back, action, motion) {
 	}
 	return order;
 }
-var LAYER, SEX_NAMES, cache;
+var LAYER, SEX_NAMES, _imfPathCache, cache;
 var init_EntityLayerOrder = __esmMin((() => {
 	init_ImfNameTable();
 	init_Imf();
@@ -343209,6 +343292,7 @@ var init_EntityLayerOrder = __esmMin((() => {
 		ROBE: 8
 	};
 	SEX_NAMES = ["¿©", "³²"];
+	_imfPathCache = /* @__PURE__ */ new Map();
 	cache = /* @__PURE__ */ new Map();
 }));
 // src/Renderer/Entity/EntityRender.js
@@ -343234,42 +343318,48 @@ function releaseSnapshotBuffers(snapshot) {
 function setFootprintHook(hook) {
 	_footprints = hook;
 }
-function render$7(modelView, projection) {
-	const perfOn = PerfProbe.enabled;
-	const logicT0 = perfOn ? performance.now() : 0;
-	if (_footprints) _footprints(this);
-	if (this.gr2Model && this.gr2Model.path !== this.gr2) {
-		GR2ModelRenderer_default.detach(this.gr2Model);
-		this.gr2Model = null;
-	}
-	if (this.gr2 && !this.gr2Model) this.gr2Model = GR2ModelRenderer_default.attach(this);
-	if (this.gr2 && GR2ModelRenderer_default.isMissing(this.gr2)) {
-		if (this.gr2Model) {
+function render$7(modelView, projection, tick) {
+	const prevTick = _frameTick;
+	_frameTick = tick || Date.now();
+	try {
+		const perfOn = PerfProbe.enabled;
+		const logicT0 = perfOn ? performance.now() : 0;
+		if (_footprints) _footprints(this);
+		if (this.gr2Model && this.gr2Model.path !== this.gr2) {
 			GR2ModelRenderer_default.detach(this.gr2Model);
 			this.gr2Model = null;
 		}
-		this.job = this._job;
+		if (this.gr2 && !this.gr2Model) this.gr2Model = GR2ModelRenderer_default.attach(this);
+		if (this.gr2 && GR2ModelRenderer_default.isMissing(this.gr2)) {
+			if (this.gr2Model) {
+				GR2ModelRenderer_default.detach(this.gr2Model);
+				this.gr2Model = null;
+			}
+			this.job = this._job;
+		}
+		this.animations.process();
+		if (typeof this.processDamageMessages === "function") this.processDamageMessages();
+		this.walkProcess();
+		this.entitiesWalkProcess();
+		this.boundingRect.x1 = 1e400;
+		this.boundingRect.y1 = -1e400;
+		this.boundingRect.x2 = -1e400;
+		this.boundingRect.y2 = 1e400;
+		if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_LOGIC, logicT0);
+		if (this.effectColor[3]) {
+			const sprT0 = perfOn ? performance.now() : 0;
+			this.renderEntity();
+			if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_SPRITE, sprT0);
+			const attT0 = perfOn ? performance.now() : 0;
+			this.attachments.render(_frameTick);
+			if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_ATTACHMENTS, attT0);
+		}
+		const guiT0 = perfOn ? performance.now() : 0;
+		renderGUI(this, modelView, projection);
+		if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_GUI, guiT0);
+	} finally {
+		_frameTick = prevTick;
 	}
-	this.animations.process();
-	if (typeof this.processDamageMessages === "function") this.processDamageMessages();
-	this.walkProcess();
-	this.entitiesWalkProcess();
-	this.boundingRect.x1 = 1e400;
-	this.boundingRect.y1 = -1e400;
-	this.boundingRect.x2 = -1e400;
-	this.boundingRect.y2 = 1e400;
-	if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_LOGIC, logicT0);
-	if (this.effectColor[3]) {
-		const sprT0 = perfOn ? performance.now() : 0;
-		this.renderEntity();
-		if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_SPRITE, sprT0);
-		const attT0 = perfOn ? performance.now() : 0;
-		this.attachments.render(Date.now());
-		if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_ATTACHMENTS, attT0);
-	}
-	const guiT0 = perfOn ? performance.now() : 0;
-	renderGUI(this, modelView, projection);
-	if (perfOn) PerfProbe.endPhase(PerfProbe.PHASE.ENT_GUI, guiT0);
 }
 function isLookingBack(direction) {
 	return direction > 2 && direction < 6;
@@ -343476,7 +343566,7 @@ function renderAsuraOutline(entity, layers, spr, pal, files, _position) {
 		color[2],
 		color[3]
 	];
-	const age = Math.floor((Date.now() - entity._asuraStart) / (1e3 / 60));
+	const age = Math.floor(((_frameTick || Date.now()) - entity._asuraStart) / (1e3 / 60));
 	color[0] = 55 / 255;
 	color[1] = 55 / 255;
 	color[2] = 1;
@@ -343562,7 +343652,7 @@ function renderSecondBody(entity, layers, spr, pal, files, type, _position, opti
 			lastTick: 0
 		};
 		const trail = entity._trailData[type];
-		const now = Date.now();
+		const now = _frameTick || Date.now();
 		const interval = entity.isFastMoving ? 30 : blurType === 3 || blurType === 5 ? 560 : 80;
 		const maxLen = blurType === 4 ? 1 : GraphicsSettings.performanceMode ? Math.floor(trailLength / 2) : trailLength;
 		let shouldCapture = false;
@@ -343723,7 +343813,7 @@ function calcAnimation(entity, act, type, tick, baseDelay) {
 		const motionSpeed = typeof entity._bodyActionRawSpeed === "number" && entity._bodyActionRawSpeed > 0 ? entity._bodyActionRawSpeed : getRawActionSpeed$1(act);
 		const distFactor = entity.objecttype === entity.constructor.TYPE_CART ? CART_DIST_TO_MOTION : WALK_DIST_TO_MOTION;
 		let phase;
-		const nowTick = Date.now();
+		const nowTick = _frameTick || Date.now();
 		if (!(entity.walk._motionPhaseTick === nowTick && typeof entity.walk._motionPhase === "number") || type === "body") {
 			phase = entity.walk.dist * distFactor / motionSpeed;
 			entity.walk._motionPhase = phase;
@@ -343850,7 +343940,7 @@ function renderLayer(layer, spr, pal, size, pos, type, isBlendModeOne) {
 		SpriteRenderer.color[2] = layer.color[2] * this.effectColor[2];
 		SpriteRenderer.color[3] = layer.color[3] * this.effectColor[3];
 		if (type === "robe") {
-			const robeAlpha = RobeLayer_default.robeAlpha(this.robe, Date.now());
+			const robeAlpha = RobeLayer_default.robeAlpha(this.robe, _frameTick || Date.now());
 			if (robeAlpha !== null) SpriteRenderer.color[3] = robeAlpha / 255 * this.effectColor[3];
 		}
 	} else {
@@ -343859,7 +343949,7 @@ function renderLayer(layer, spr, pal, size, pos, type, isBlendModeOne) {
 		SpriteRenderer.color[2] = layer.color[2];
 		SpriteRenderer.color[3] = layer.color[3];
 	}
-	if (this.remove_tick && type !== "shadow") SpriteRenderer.color[3] *= 1 - (Date.now() - this.remove_tick) / this.remove_delay;
+	if (this.remove_tick && type !== "shadow") SpriteRenderer.color[3] *= 1 - ((_frameTick || Date.now()) - this.remove_tick) / this.remove_delay;
 	SpriteRenderer.angle = layer.angle;
 	SpriteRenderer.size[0] = width;
 	SpriteRenderer.size[1] = height;
@@ -343871,7 +343961,7 @@ function renderLayer(layer, spr, pal, size, pos, type, isBlendModeOne) {
 		SpriteRenderer.xSize /= this._jobSpriteScale;
 		SpriteRenderer.ySize /= this._jobSpriteScale;
 	}
-	SpriteRenderer.image.texture = frame.texture;
+	SpriteRenderer.image.texture = SpriteBatch.active ? frame._texture || null : frame.texture;
 	SpriteRenderer.image.spr = spr;
 	SpriteRenderer.image.frame = frame;
 	if (EntityComposer.capture(this, frame, pal.palette, SpriteRenderer.offset)) return;
@@ -343885,13 +343975,14 @@ function Init$12() {
 	this.renderLayer = renderLayer;
 	this.renderEntity = renderEntity;
 }
-var WALK_CELL_SIZE, WALK_DIST_TO_MOTION, CART_DIST_TO_MOTION, ACT_TICK_MS$2, NO_SHADOW_JOBS, MSGEFFECT_TICK_MS, _snapshotPool, _scratchPosition, _scratchColor, _footprints, renderGUI, SPRITE_LIFT, calculateBoundingRect, MADOGEAR_JOBS, renderEntity, OUTLINE_FORM_SHIFTS, OUTLINE_LAYER_SHIFTS, renderElement;
+var WALK_CELL_SIZE, WALK_DIST_TO_MOTION, CART_DIST_TO_MOTION, ACT_TICK_MS$2, NO_SHADOW_JOBS, MSGEFFECT_TICK_MS, _snapshotPool, _scratchPosition, _scratchColor, _footprints, _frameTick, renderGUI, SPRITE_LIFT, calculateBoundingRect, MADOGEAR_JOBS, renderEntity, OUTLINE_FORM_SHIFTS, OUTLINE_LAYER_SHIFTS, renderElement;
 var init_EntityRender = __esmMin((() => {
 	init_gl_matrix();
 	init_Camera();
 	init_Client();
 	init_StatusState();
 	init_SpriteRenderer();
+	init_SpriteBatch();
 	init_MouseEventHandler();
 	init_Ground$1();
 	init_Altitude$1();
@@ -343919,6 +344010,7 @@ var init_EntityRender = __esmMin((() => {
 	_scratchPosition = /* @__PURE__ */ new Float32Array(3);
 	_scratchColor = /* @__PURE__ */ new Float32Array(4);
 	_footprints = null;
+	_frameTick = 0;
 	renderGUI = (function renderGUIClosure() {
 		const mat4 = gl_matrix_default.mat4;
 		const vec4 = gl_matrix_default.vec4;
@@ -344107,7 +344199,8 @@ var init_EntityRender = __esmMin((() => {
 			const Entity = this.constructor;
 			_position[0] = 0;
 			_position[1] = 0;
-			if (animation.save && animation.delay < Date.now()) this.setAction(animation.save);
+			const now = _frameTick || Date.now();
+			if (animation.save && animation.delay < now) this.setAction(animation.save);
 			if (this.gr2) return;
 			const action = this.action < 0 ? this.ACTION.IDLE : this.action;
 			const direction = (Camera.direction + this.direction + 8) % 8;
@@ -344129,7 +344222,7 @@ var init_EntityRender = __esmMin((() => {
 			SpriteRenderer.position.set(self.position);
 			if (self._effectLift) SpriteRenderer.position[2] += self._effectLift;
 			const attBeforeT0 = PerfProbe.enabled ? performance.now() : 0;
-			this.attachments.renderBefore(Date.now());
+			this.attachments.renderBefore(now);
 			if (PerfProbe.enabled) PerfProbe.endPhase(PerfProbe.PHASE.ENT_ATTACHMENTS, attBeforeT0);
 			SpriteRenderer.zIndex = 1;
 			this._deferNextAction = true;
@@ -344238,7 +344331,7 @@ var init_EntityRender = __esmMin((() => {
 			}
 			if (self._effectActor) {
 				const actorRender = self._effectActor.render;
-				if (actorRender.flagsResetPending !== 1) actorRender.flagsPendingSince = Date.now();
+				if (actorRender.flagsResetPending !== 1) actorRender.flagsPendingSince = now;
 				actorRender.flagsResetPending = 1;
 			}
 		};
@@ -344293,10 +344386,11 @@ var init_EntityRender = __esmMin((() => {
 			const sliceStart = typeof entity.animation.startFrame === "number" ? entity.animation.startFrame : entity.animation.frame;
 			const sliceLength = entity.animation.length;
 			const baseSpeed = act.actions[0] ? getRawActionSpeed$1(act.actions[0]) : 0;
-			let animation_id = calcAnimation(entity, action, type, Math.max(0, Date.now() - entity.animation.tick), baseSpeed);
+			const now = _frameTick || Date.now();
+			let animation_id = calcAnimation(entity, action, type, Math.max(0, now - entity.animation.tick), baseSpeed);
 			if (entity.headDir > 0 && type !== "body" && type !== "shadow" && entity.objecttype === entity.constructor.TYPE_PC && (entity.action === entity.ACTION.IDLE || entity.action === entity.ACTION.SIT) && !entity.animation.sequence && entity.headDir >= action.animations.length) return;
 			if (type === "head" && files !== entity.files.head || type === "robe") {
-				const synced = syncedFrame(entity, act, action, type === "robe", Date.now());
+				const synced = syncedFrame(entity, act, action, type === "robe", now);
 				if (synced >= 0) animation_id = synced;
 			}
 			const animation = action.animations[animation_id];
@@ -344353,7 +344447,7 @@ var init_EntityRender = __esmMin((() => {
 			const isPc = entity.objecttype === entity.constructor.TYPE_PC;
 			const flagged = type !== "shadow" && type !== "cartshadow" && (!isPc || type === "body" || type === "head");
 			const effectRender = entity._effectActor && entity._effectActor.render;
-			if (effectRender && effectRender.flagsResetPending === 1 && Date.now() - effectRender.flagsPendingSince > 48) {
+			if (effectRender && effectRender.flagsResetPending === 1 && now - effectRender.flagsPendingSince > 48) {
 				effectRender.flags = 0;
 				effectRender.flagsResetPending = 0;
 			}
@@ -368081,6 +368175,7 @@ var init_Renderer = __esmMin((() => {
 			const newTick = Date.now();
 			if (!SessionStorage_default.serverTimeInitialized) SessionStorage_default.serverTick += newTick - this.tick;
 			this.tick = newTick;
+			MemoryManager.setTick(newTick);
 			const perfOn = PerfProbe.enabled;
 			let perfT0 = perfOn ? performance.now() : 0;
 			Events.process(this.tick);
@@ -368148,6 +368243,7 @@ var init_Renderer = __esmMin((() => {
 			if (!arguments.length) {
 				this.renderCallbacks.length = 0;
 				this.rendering = false;
+				MemoryManager.setTick(0);
 				Thread.setBudgeted(false);
 				try {
 					_cancelAnimationFrame(this.updateId);
@@ -438550,7 +438646,7 @@ function renderList(modelView, projection, renderEffects, tick) {
 			continue;
 		}
 		if (_list[i].culled) continue;
-		_list[i].render(modelView, projection);
+		_list[i].render(modelView, projection, tick);
 		rendered++;
 	}
 	if (perfOn) PerfProbe.inc(renderEffects ? PerfProbe.COUNTER.EFFECT_ENTITIES_RENDERED : PerfProbe.COUNTER.ENTITIES_RENDERED, rendered);
@@ -485531,10 +485627,36 @@ function savingFiles(files) {
 function onFileGetted(data, error, input) {
 	MemoryManager.set(input.filename, data, error);
 }
+function uploadFrameTexture(gl, frame) {
+	const tex = gl.createTexture();
+	const precision = GraphicsSettings.pixelPerfectSprites ? gl.NEAREST : frame.type ? gl.LINEAR : gl.NEAREST;
+	const size = frame.type ? gl.RGBA : gl.LUMINANCE;
+	gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+	gl.bindTexture(gl.TEXTURE_2D, tex);
+	gl.texImage2D(gl.TEXTURE_2D, 0, size, frame.width, frame.height, 0, size, gl.UNSIGNED_BYTE, frame.data);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, precision);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, precision);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+	return tex;
+}
+function attachLazyFrameTexture(gl, frame) {
+	frame._texture = null;
+	Object.defineProperty(frame, "texture", {
+		configurable: true,
+		enumerable: true,
+		get() {
+			if (!this._texture && this.data && (!gl.isContextLost || !gl.isContextLost())) this._texture = uploadFrameTexture(gl, this);
+			return this._texture;
+		},
+		set(value) {
+			this._texture = value;
+		}
+	});
+}
 async function onFileLoaded(data, error, input) {
-	let i, count, j, size;
+	let i, count, j;
 	let gl, frames, texture, layers, palette;
-	let precision;
 	if (data && !error) switch (input.filename.substr(-3)) {
 		case "bmp":
 			Texture.load(data, function(success) {
@@ -485594,18 +485716,7 @@ async function onFileLoaded(data, error, input) {
 			const sprT0 = PerfProbe.enabled ? performance.now() : 0;
 			frames = data.frames;
 			count = frames.length;
-			for (i = 0; i < count; i++) {
-				frames[i].texture = gl.createTexture();
-				precision = GraphicsSettings.pixelPerfectSprites ? gl.NEAREST : frames[i].type ? gl.LINEAR : gl.NEAREST;
-				size = frames[i].type ? gl.RGBA : gl.LUMINANCE;
-				gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-				gl.bindTexture(gl.TEXTURE_2D, frames[i].texture);
-				gl.texImage2D(gl.TEXTURE_2D, 0, size, frames[i].width, frames[i].height, 0, size, gl.UNSIGNED_BYTE, frames[i].data);
-				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, precision);
-				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, precision);
-				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-				gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-			}
+			for (i = 0; i < count; i++) attachLazyFrameTexture(gl, frames[i]);
 			if (data.rgba_index !== 0) {
 				data.texture = gl.createTexture();
 				gl.bindTexture(gl.TEXTURE_2D, data.texture);
@@ -485747,10 +485858,14 @@ var init_Client = __esmMin((() => {
 		* @param {function} onerror
 		* @param {Array} args - optional
 		*/
-		static loadFile(filename, onload, onerror, args = {}) {
+		static loadFile(filename, onload, onerror, args) {
+			if (!onload && !onerror) {
+				const hit = MemoryManager.getIfLoaded(filename);
+				if (hit !== void 0) return hit;
+			}
 			if (!MemoryManager.exist(filename)) Thread.send("LOAD_FILE", {
 				filename,
-				args: args || null
+				args: args || {}
 			}, cacheResponseFor(filename, onFileLoaded));
 			return MemoryManager.get(filename, onload, onerror);
 		}

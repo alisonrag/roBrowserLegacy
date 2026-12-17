@@ -423279,7 +423279,7 @@ var init_StatusInfoLoader = __esmMin((() => {
 	init_StatusConst();
 	init_StatusInfo();
 	init_Client();
-	STATE_ICON_PARSER_VERSION = 2;
+	STATE_ICON_PARSER_VERSION = 3;
 	userStringDecoder$1 = CodepageManager;
 }));
 // src/Vendors/xmlparse.js
@@ -471349,11 +471349,6 @@ function onPingLive(pkt) {
 	Network.sendPacket(pong_pkt);
 }
 /**
-* Receive user config from server
-*
-* @param {object} pkt - PACKET_ZC_CONFIG
-*/
-/**
 * Player settings received on map enter (0x0BC9)
 *
 * @param {object} pkt - PACKET_ZC_CONFIG_INFO_ALL
@@ -471362,7 +471357,14 @@ function onConfigInfoAll(pkt) {
 	if (EquipmentController && typeof EquipmentController.setEquipConfig === "function") EquipmentController.setEquipConfig(pkt.open_equip);
 	if (SessionStorage_default.Entity) SessionStorage_default.Entity.call_flag = pkt.call_deny;
 	if (PetInformations_default && typeof PetInformations_default.setFeedConfig === "function") PetInformations_default.setFeedConfig(pkt.pet_autofeed);
+	if (HomunInformations_default && typeof HomunInformations_default.setFeedConfig === "function") HomunInformations_default.setFeedConfig(pkt.homun_autofeed);
+	if (EquipmentController && typeof EquipmentController.setCostumeConfig === "function") EquipmentController.setCostumeConfig(pkt.costume);
 }
+/**
+* Receive user config from server
+*
+* @param {object} pkt - PACKET_ZC_CONFIG
+*/
 function onConfig(pkt) {
 	switch (pkt.Config) {
 		case 0:

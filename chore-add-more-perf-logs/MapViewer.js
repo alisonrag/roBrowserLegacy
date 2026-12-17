@@ -13037,12 +13037,1224 @@ var init_MemoryItem = __esmMin((() => {
 		}
 	};
 }));
+// src/Utils/wasmLoader.js
+var base64ToUint8Array, createWasmLoader;
+var init_wasmLoader = __esmMin((() => {
+	base64ToUint8Array = (base64) => {
+		const binaryString = atob(base64);
+		const len = binaryString.length;
+		const bytes = new Uint8Array(len);
+		for (let i = 0; i < len; ++i) bytes[i] = binaryString.charCodeAt(i);
+		return bytes;
+	};
+	createWasmLoader = (base64, name, imports = {}) => {
+		let instance = null;
+		let failed = false;
+		return () => {
+			if (instance) return instance;
+			if (failed) return null;
+			if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
+				failed = true;
+				return null;
+			}
+			try {
+				instance = new WebAssembly.Instance(new WebAssembly.Module(base64ToUint8Array(base64)), imports);
+				return instance;
+			} catch (e) {
+				failed = true;
+				console.warn(`Loaderswasm${name} - Failed to instantiate WASM module`, e);
+				return null;
+			}
+		};
+	};
+}));
+// src/Loaders/wasm/targa.js
+var TARGA_WASM_BASE64, getTargaWasm;
+var init_targa = __esmMin((() => {
+	init_wasmLoader();
+	TARGA_WASM_BASE64 = "AGFzbQEAAAABCgFgBX9/f39/AX8DAgEABQMBAAEHFgIGbWVtb3J5AgAJZGVjb2RlUkxFAAAKuwIBuAIBCn9BACEFQQAhDAJAA0AgDCADTw0BQQAhBiAFIAJJBEAgACAFai0AACEGCyAFQQFqIQUgBkH/AHEhByAHQQFqIQcgBkGAAXEEQCAFIQsgACALaiEKIAUgBGohBSAMIAcgBGxqIANLBEBBfw8LQQAhCQJAA0AgCSAHTw0BIAwgA08NAUEAIQgCQANAIAggBE8NASAMIANPDQFBACEOIAsgCGogAkkEQCAKIAhqLQAAIQ4LIAEgDGogDjoAACAMQQFqIQwgCEEBaiEIDAALCyAJQQFqIQkMAAsLBSAHIARsIQ1BACEIAkADQCAIIA1PDQEgDCADTw0BQQAhDiAFIAJJBEAgACAFai0AACEOCyABIAxqIA46AAAgBUEBaiEFIAxBAWohDCAIQQFqIQgMAAsLCwwACwsgDAs=";
+	getTargaWasm = createWasmLoader(TARGA_WASM_BASE64, "targa");
+}));
+// src/Loaders/Targa.js
+/**
+* Check the header of TGA file to detect errors
+*
+* @param {object} tga header structure
+* @throws Error
+*/
+function checkHeader(header) {
+	if (header.imageType === Targa.Type.NO_DATA) throw new Error("Targa::checkHeader() - No data");
+	if (header.hasColorMap) {
+		if (header.colorMapLength > 256 || header.colorMapDepth !== 24 || header.colorMapType !== 1) throw new Error("Targa::checkHeader() - Invalid colormap for indexed type");
+	} else if (header.colorMapType) throw new Error("Targa::checkHeader() - Why does the image contain a palette ?");
+	if (header.width <= 0 || header.height <= 0) throw new Error("Targa::checkHeader() - Invalid image size");
+	if (header.pixelDepth !== 8 && header.pixelDepth !== 16 && header.pixelDepth !== 24 && header.pixelDepth !== 32) throw new Error(`Targa::checkHeader() - Invalid pixel size "${header.pixelDepth}"`);
+}
+/**
+* Decode RLE compression
+*
+* @param {Uint8Array} data
+* @param {number} offset in data to start loading RLE
+* @param {number} pixel count
+* @param {number} output buffer size
+*/
+function decodeRLE(data, offset, pixelSize, outputSize) {
+	let pos, c, count, i;
+	const output = new Uint8Array(outputSize);
+	const pixels = new Uint8Array(pixelSize);
+	pos = 0;
+	while (pos < outputSize) {
+		c = data[offset++];
+		count = (c & 127) + 1;
+		if (c & 128) {
+			for (i = 0; i < pixelSize; ++i) pixels[i] = data[offset++];
+			if (pos + count * pixelSize > outputSize) throw new RangeError("Targa: RLE packet exceeds image size");
+			for (i = 0; i < count; ++i) {
+				output.set(pixels, pos);
+				pos += pixelSize;
+			}
+		} else {
+			count *= pixelSize;
+			for (i = 0; i < count; ++i) output[pos++] = data[offset++];
+		}
+	}
+	return output;
+}
+var Targa;
+var init_Targa = __esmMin((() => {
+	init_targa();
+	Targa = class Targa {
+		constructor() {}
+		/**
+		* @var {object} TGA type constants
+		*/
+		static Type = {
+			NO_DATA: 0,
+			INDEXED: 1,
+			RGB: 2,
+			GREY: 3,
+			RLE_INDEXED: 9,
+			RLE_RGB: 10,
+			RLE_GREY: 11
+		};
+		/**
+		* @var {object} TGA origin constants
+		*/
+		static Origin = {
+			BOTTOM_LEFT: 0,
+			BOTTOM_RIGHT: 1,
+			TOP_LEFT: 2,
+			TOP_RIGHT: 3,
+			SHIFT: 4,
+			MASK: 48
+		};
+		/**
+		* Open a targa file using XHR, be aware with Cross Domain files...
+		*
+		* @param {string} path - Path of the filename to load
+		* @param {function} callback - callback to trigger when the file is loaded
+		*/
+		open(path, callback) {
+			const tga = this;
+			const req = new XMLHttpRequest();
+			req.responseType = "arraybuffer";
+			req.open("GET", path, true);
+			req.onload = function() {
+				if (this.status === 200) {
+					tga.load(new Uint8Array(req.response));
+					if (callback) callback.call(tga);
+				}
+			};
+			req.send(null);
+		}
+		/**
+		* Load and parse a TGA file
+		*
+		* @param {Uint8Array} data - TGA file buffer array
+		*/
+		load(data) {
+			let offset = 0;
+			if (data.length < 18) throw new Error("Targa::load() - Not enough data to contain header");
+			this.header = {
+				idLength: data[offset++],
+				colorMapType: data[offset++],
+				imageType: data[offset++],
+				colorMapIndex: data[offset++] | data[offset++] << 8,
+				colorMapLength: data[offset++] | data[offset++] << 8,
+				colorMapDepth: data[offset++],
+				offsetX: data[offset++] | data[offset++] << 8,
+				offsetY: data[offset++] | data[offset++] << 8,
+				width: data[offset++] | data[offset++] << 8,
+				height: data[offset++] | data[offset++] << 8,
+				pixelDepth: data[offset++],
+				flags: data[offset++]
+			};
+			this.header.hasEncoding = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.RLE_RGB || this.header.imageType === Targa.Type.RLE_GREY;
+			this.header.hasColorMap = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.INDEXED;
+			this.header.isGreyColor = this.header.imageType === Targa.Type.RLE_GREY || this.header.imageType === Targa.Type.GREY;
+			checkHeader(this.header);
+			offset += this.header.idLength;
+			if (offset >= data.length) throw new Error("Targa::load() - No data");
+			if (this.header.hasColorMap) {
+				const colorMapSize = this.header.colorMapLength * (this.header.colorMapDepth >> 3);
+				this.palette = data.subarray(offset, offset + colorMapSize);
+				offset += colorMapSize;
+			}
+			const pixelSize = this.header.pixelDepth >> 3;
+			const imageSize = this.header.width * this.header.height;
+			const pixelTotal = imageSize * pixelSize;
+			if (this.header.hasEncoding) this.imageData = this.decodeRLEData(data, offset, pixelSize, pixelTotal);
+			else this.imageData = data.subarray(offset, offset + (this.header.hasColorMap ? imageSize : pixelTotal));
+		}
+		/**
+		* Decode RLE data using WASM if available, otherwise JS fallback
+		*/
+		decodeRLEData(data, offset, pixelSize, outputSize) {
+			const wasm = getTargaWasm();
+			if (wasm && wasm.exports.decodeRLE) {
+				const memory = wasm.exports.memory;
+				const srcPtr = 0;
+				const maxNeeded = outputSize + Math.ceil(outputSize / pixelSize);
+				const srcBytes = Math.min(Math.max(0, data.length - offset), maxNeeded);
+				const dstPtr = srcBytes + 3 & -4;
+				const totalBytesNeeded = dstPtr + outputSize;
+				if (memory.buffer.byteLength < totalBytesNeeded) try {
+					memory.grow(Math.ceil((totalBytesNeeded - memory.buffer.byteLength) / 65536));
+				} catch (_e) {
+					return decodeRLE(data, offset, pixelSize, outputSize);
+				}
+				new Uint8Array(memory.buffer, srcPtr, srcBytes).set(data.subarray(offset, offset + srcBytes));
+				const bytesWritten = wasm.exports.decodeRLE(srcPtr, dstPtr, srcBytes, outputSize, pixelSize);
+				if (bytesWritten < 0) throw new RangeError("Targa: RLE packet exceeds image size");
+				if (bytesWritten >= outputSize) return new Uint8Array(new Uint8Array(memory.buffer, dstPtr, outputSize));
+				const out = new Uint8Array(outputSize);
+				out.set(new Uint8Array(memory.buffer, dstPtr, bytesWritten));
+				return out;
+			}
+			return decodeRLE(data, offset, pixelSize, outputSize);
+		}
+		/**
+		* Return a ImageData object from a TGA file
+		*
+		* @param {object} imageData - Optional ImageData to work with
+		* @returns {object} imageData
+		*/
+		getImageData(imageData) {
+			const width = this.header.width;
+			const height = this.header.height;
+			if (!imageData) imageData = {
+				width,
+				height,
+				data: new Uint8ClampedArray(width * height * 4)
+			};
+			const origin = (this.header.flags & Targa.Origin.MASK) >> Targa.Origin.SHIFT;
+			let x_start, x_step, x_end, y_start, y_step, y_end;
+			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.TOP_RIGHT) {
+				y_start = 0;
+				y_step = 1;
+				y_end = height;
+			} else {
+				y_start = height - 1;
+				y_step = -1;
+				y_end = -1;
+			}
+			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.BOTTOM_LEFT) {
+				x_start = 0;
+				x_step = 1;
+				x_end = width;
+			} else {
+				x_start = width - 1;
+				x_step = -1;
+				x_end = -1;
+			}
+			const data = imageData.data;
+			const input = this.imageData;
+			const buffer32 = new Uint32Array(data.buffer);
+			let i = 0;
+			switch (this.header.pixelDepth) {
+				case 8:
+					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const v = input[i++];
+							buffer32[rowOffset + x] = 255 << 24 | v << 16 | v << 8 | v;
+						}
+					}
+					else {
+						const colormap = this.palette;
+						for (let y = y_start; y !== y_end; y += y_step) {
+							const rowOffset = y * width;
+							for (let x = x_start; x !== x_end; x += x_step) {
+								const idx = input[i++] * 3;
+								const b = colormap[idx + 0];
+								const g = colormap[idx + 1];
+								const r = colormap[idx + 2];
+								buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
+							}
+						}
+					}
+					break;
+				case 16:
+					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const intensity = input[i++];
+							const alpha = input[i++];
+							buffer32[rowOffset + x] = alpha << 24 | intensity << 16 | intensity << 8 | intensity;
+						}
+					}
+					else for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const color = input[i] | input[i + 1] << 8;
+							i += 2;
+							const r = (color & 31744) >> 7;
+							const g = (color & 992) >> 2;
+							const b = (color & 31) << 3;
+							const a = color & 32768 ? 255 : 0;
+							buffer32[rowOffset + x] = a << 24 | b << 16 | g << 8 | r;
+						}
+					}
+					break;
+				case 24:
+					for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const b = input[i++];
+							const g = input[i++];
+							const r = input[i++];
+							buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
+						}
+					}
+					break;
+				case 32: {
+					const MAGENTA_MASK = 0xff00ff;
+					const PIXEL_MASK = 0xffffff;
+					for (let y = y_start; y !== y_end; y += y_step) {
+						const rowOffset = y * width;
+						for (let x = x_start; x !== x_end; x += x_step) {
+							const pixel = input[i + 3] << 24 | input[i] << 16 | input[i + 1] << 8 | input[i + 2];
+							i += 4;
+							buffer32[rowOffset + x] = (pixel & PIXEL_MASK) === MAGENTA_MASK ? 0 : pixel;
+						}
+					}
+					break;
+				}
+			}
+			return imageData;
+		}
+		/**
+		* Return a canvas with the TGA render on it
+		*
+		* @returns {object} CanvasElement
+		*/
+		getCanvas() {
+			const canvas = document.createElement("canvas");
+			const ctx = canvas.getContext("2d");
+			const imageData = ctx.createImageData(this.header.width, this.header.height);
+			canvas.width = this.header.width;
+			canvas.height = this.header.height;
+			ctx.putImageData(this.getImageData(imageData), 0, 0);
+			return canvas;
+		}
+		/**
+		* Return a dataURI of the TGA file
+		*
+		* @param {string} type - Optional image content-type to output (default: image/png)
+		* @returns {string} url
+		*/
+		getDataURL(type) {
+			return this.getCanvas().toDataURL(type || "image/png");
+		}
+	};
+}));
+// src/Vendors/libgif.js
+var bitsToNum, byteToBitArr, Stream, lzwDecode, parseGIF, SuperGif;
+var init_libgif = __esmMin((() => {
+	bitsToNum = function(ba) {
+		return ba.reduce(function(s, n) {
+			return s * 2 + n;
+		}, 0);
+	};
+	byteToBitArr = function(bite) {
+		var a = [];
+		for (var i = 7; i >= 0; i--) a.push(!!(bite & 1 << i));
+		return a;
+	};
+	Stream = function(data) {
+		this.data = data;
+		this.len = this.data.length;
+		this.pos = 0;
+		this.readByte = function() {
+			if (this.pos >= this.data.length) throw new Error("Attempted to read past end of stream.");
+			if (data instanceof Uint8Array) return data[this.pos++];
+			else return data.charCodeAt(this.pos++) & 255;
+		};
+		this.readBytes = function(n) {
+			var bytes = [];
+			for (var i = 0; i < n; i++) bytes.push(this.readByte());
+			return bytes;
+		};
+		this.read = function(n) {
+			var s = "";
+			for (var i = 0; i < n; i++) s += String.fromCharCode(this.readByte());
+			return s;
+		};
+		this.readUnsigned = function() {
+			var a = this.readBytes(2);
+			return (a[1] << 8) + a[0];
+		};
+	};
+	lzwDecode = function(minCodeSize, data) {
+		var pos = 0;
+		var readCode = function(size) {
+			var code = 0;
+			for (var i = 0; i < size; i++) {
+				if (data.charCodeAt(pos >> 3) & 1 << (pos & 7)) code |= 1 << i;
+				pos++;
+			}
+			return code;
+		};
+		var output = [];
+		var clearCode = 1 << minCodeSize;
+		var eoiCode = clearCode + 1;
+		var codeSize = minCodeSize + 1;
+		var dict = [];
+		var clear = function() {
+			dict = [];
+			codeSize = minCodeSize + 1;
+			for (var i = 0; i < clearCode; i++) dict[i] = [i];
+			dict[clearCode] = [];
+			dict[eoiCode] = null;
+		};
+		var code;
+		var last;
+		while (true) {
+			last = code;
+			code = readCode(codeSize);
+			if (code === clearCode) {
+				clear();
+				continue;
+			}
+			if (code === eoiCode) break;
+			if (code < dict.length) {
+				if (last !== clearCode) dict.push(dict[last].concat(dict[code][0]));
+			} else {
+				if (code !== dict.length) throw new Error("Invalid LZW code.");
+				dict.push(dict[last].concat(dict[last][0]));
+			}
+			output.push.apply(output, dict[code]);
+			if (dict.length === 1 << codeSize && codeSize < 12) codeSize++;
+		}
+		return output;
+	};
+	parseGIF = function(st, handler) {
+		handler || (handler = {});
+		var parseCT = function(entries) {
+			var ct = [];
+			for (var i = 0; i < entries; i++) ct.push(st.readBytes(3));
+			return ct;
+		};
+		var readSubBlocks = function() {
+			var size, data = "";
+			do {
+				size = st.readByte();
+				data += st.read(size);
+			} while (size !== 0);
+			return data;
+		};
+		var parseHeader = function() {
+			var hdr = {};
+			hdr.sig = st.read(3);
+			hdr.ver = st.read(3);
+			if (hdr.sig !== "GIF") throw new Error("Not a GIF file.");
+			hdr.width = st.readUnsigned();
+			hdr.height = st.readUnsigned();
+			var bits = byteToBitArr(st.readByte());
+			hdr.gctFlag = bits.shift();
+			hdr.colorRes = bitsToNum(bits.splice(0, 3));
+			hdr.sorted = bits.shift();
+			hdr.gctSize = bitsToNum(bits.splice(0, 3));
+			hdr.bgColor = st.readByte();
+			hdr.pixelAspectRatio = st.readByte();
+			if (hdr.gctFlag) hdr.gct = parseCT(1 << hdr.gctSize + 1);
+			handler.hdr && handler.hdr(hdr);
+		};
+		var parseExt = function(block) {
+			var parseGCExt = function(block) {
+				st.readByte();
+				var bits = byteToBitArr(st.readByte());
+				block.reserved = bits.splice(0, 3);
+				block.disposalMethod = bitsToNum(bits.splice(0, 3));
+				block.userInput = bits.shift();
+				block.transparencyGiven = bits.shift();
+				block.delayTime = st.readUnsigned();
+				block.transparencyIndex = st.readByte();
+				block.terminator = st.readByte();
+				handler.gce && handler.gce(block);
+			};
+			var parseComExt = function(block) {
+				block.comment = readSubBlocks();
+				handler.com && handler.com(block);
+			};
+			var parsePTExt = function(block) {
+				st.readByte();
+				block.ptHeader = st.readBytes(12);
+				block.ptData = readSubBlocks();
+				handler.pte && handler.pte(block);
+			};
+			var parseAppExt = function(block) {
+				var parseNetscapeExt = function(block) {
+					st.readByte();
+					block.unknown = st.readByte();
+					block.iterations = st.readUnsigned();
+					block.terminator = st.readByte();
+					handler.app && handler.app.NETSCAPE && handler.app.NETSCAPE(block);
+				};
+				var parseUnknownAppExt = function(block) {
+					block.appData = readSubBlocks();
+					handler.app && handler.app[block.identifier] && handler.app[block.identifier](block);
+				};
+				st.readByte();
+				block.identifier = st.read(8);
+				block.authCode = st.read(3);
+				switch (block.identifier) {
+					case "NETSCAPE":
+						parseNetscapeExt(block);
+						break;
+					default: parseUnknownAppExt(block);
+				}
+			};
+			var parseUnknownExt = function(block) {
+				block.data = readSubBlocks();
+				handler.unknown && handler.unknown(block);
+			};
+			block.label = st.readByte();
+			switch (block.label) {
+				case 249:
+					block.extType = "gce";
+					parseGCExt(block);
+					break;
+				case 254:
+					block.extType = "com";
+					parseComExt(block);
+					break;
+				case 1:
+					block.extType = "pte";
+					parsePTExt(block);
+					break;
+				case 255:
+					block.extType = "app";
+					parseAppExt(block);
+					break;
+				default:
+					block.extType = "unknown";
+					parseUnknownExt(block);
+			}
+		};
+		var parseImg = function(img) {
+			var deinterlace = function(pixels, width) {
+				var newPixels = new Array(pixels.length);
+				var rows = pixels.length / width;
+				var cpRow = function(toRow, fromRow) {
+					var fromPixels = pixels.slice(fromRow * width, (fromRow + 1) * width);
+					newPixels.splice.apply(newPixels, [toRow * width, width].concat(fromPixels));
+				};
+				var offsets = [
+					0,
+					4,
+					2,
+					1
+				];
+				var steps = [
+					8,
+					8,
+					4,
+					2
+				];
+				var fromRow = 0;
+				for (var pass = 0; pass < 4; pass++) for (var toRow = offsets[pass]; toRow < rows; toRow += steps[pass]) {
+					cpRow(toRow, fromRow);
+					fromRow++;
+				}
+				return newPixels;
+			};
+			img.leftPos = st.readUnsigned();
+			img.topPos = st.readUnsigned();
+			img.width = st.readUnsigned();
+			img.height = st.readUnsigned();
+			var bits = byteToBitArr(st.readByte());
+			img.lctFlag = bits.shift();
+			img.interlaced = bits.shift();
+			img.sorted = bits.shift();
+			img.reserved = bits.splice(0, 2);
+			img.lctSize = bitsToNum(bits.splice(0, 3));
+			if (img.lctFlag) img.lct = parseCT(1 << img.lctSize + 1);
+			img.lzwMinCodeSize = st.readByte();
+			var lzwData = readSubBlocks();
+			img.pixels = lzwDecode(img.lzwMinCodeSize, lzwData);
+			if (img.interlaced) img.pixels = deinterlace(img.pixels, img.width);
+			handler.img && handler.img(img);
+		};
+		var parseBlock = function() {
+			var block = {};
+			block.sentinel = st.readByte();
+			switch (String.fromCharCode(block.sentinel)) {
+				case "!":
+					block.type = "ext";
+					parseExt(block);
+					break;
+				case ",":
+					block.type = "img";
+					parseImg(block);
+					break;
+				case ";":
+					block.type = "eof";
+					handler.eof && handler.eof(block);
+					break;
+				default: throw new Error("Unknown block: 0x" + block.sentinel.toString(16));
+			}
+			if (block.type !== "eof") setTimeout(parseBlock, 0);
+		};
+		var parse = function() {
+			parseHeader();
+			setTimeout(parseBlock, 0);
+		};
+		parse();
+	};
+	SuperGif = function(opts) {
+		var options = {
+			vp_l: 0,
+			vp_t: 0,
+			vp_w: null,
+			vp_h: null,
+			c_w: null,
+			c_h: null
+		};
+		for (var i in opts) options[i] = opts[i];
+		if (options.vp_w && options.vp_h) options.is_vp = true;
+		var stream;
+		var hdr;
+		var loadError = null;
+		var loading = false;
+		var transparency = null;
+		var delay = null;
+		var disposalMethod = null;
+		var disposalRestoreFromIdx = null;
+		var lastDisposalMethod = null;
+		var frame = null;
+		var lastImg = null;
+		var playing = true;
+		var forward = true;
+		var ctx_scaled = false;
+		var frames = [];
+		var frameOffsets = [];
+		var gif = options.gif;
+		if (typeof options.auto_play == "undefined") options.auto_play = !gif.getAttribute("rel:auto_play") || gif.getAttribute("rel:auto_play") == "1";
+		var onEndListener = options.hasOwnProperty("on_end") ? options.on_end : null;
+		var loopDelay = options.hasOwnProperty("loop_delay") ? options.loop_delay : 0;
+		var overrideLoopMode = options.hasOwnProperty("loop_mode") ? options.loop_mode : "auto";
+		var drawWhileLoading = options.hasOwnProperty("draw_while_loading") ? options.draw_while_loading : true;
+		var showProgressBar = drawWhileLoading ? options.hasOwnProperty("show_progress_bar") ? options.show_progress_bar : true : false;
+		var progressBarHeight = options.hasOwnProperty("progressbar_height") ? options.progressbar_height : 25;
+		var progressBarBackgroundColor = options.hasOwnProperty("progressbar_background_color") ? options.progressbar_background_color : "rgba(255,255,255,0.4)";
+		var progressBarForegroundColor = options.hasOwnProperty("progressbar_foreground_color") ? options.progressbar_foreground_color : "rgba(255,0,22,.8)";
+		var clear = function() {
+			transparency = null;
+			delay = null;
+			lastDisposalMethod = disposalMethod;
+			disposalMethod = null;
+			frame = null;
+		};
+		var doParse = function() {
+			try {
+				parseGIF(stream, handler);
+			} catch (err) {
+				doLoadError("parse");
+			}
+		};
+		var setSizes = function(w, h) {
+			canvas.width = w * get_canvas_scale();
+			canvas.height = h * get_canvas_scale();
+			toolbar.style.minWidth = w * get_canvas_scale() + "px";
+			tmpCanvas.width = w;
+			tmpCanvas.height = h;
+			tmpCanvas.style.width = w + "px";
+			tmpCanvas.style.height = h + "px";
+			tmpCanvas.getContext("2d", { willReadFrequently: true }).setTransform(1, 0, 0, 1, 0, 0);
+		};
+		var setFrameOffset = function(frame, offset) {
+			if (!frameOffsets[frame]) {
+				frameOffsets[frame] = offset;
+				return;
+			}
+			if (typeof offset.x !== "undefined") frameOffsets[frame].x = offset.x;
+			if (typeof offset.y !== "undefined") frameOffsets[frame].y = offset.y;
+		};
+		var doShowProgress = function(pos, length, draw) {
+			if (draw && showProgressBar) {
+				var height = progressBarHeight;
+				var left, mid, top, width;
+				if (options.is_vp) {
+					if (!ctx_scaled) {
+						top = options.vp_t + options.vp_h - height;
+						height = height;
+						left = options.vp_l;
+						mid = left + pos / length * options.vp_w;
+						width = canvas.width;
+					} else {
+						top = (options.vp_t + options.vp_h - height) / get_canvas_scale();
+						height = height / get_canvas_scale();
+						left = options.vp_l / get_canvas_scale();
+						mid = left + pos / length * (options.vp_w / get_canvas_scale());
+						width = canvas.width / get_canvas_scale();
+					}
+				} else {
+					top = (canvas.height - height) / (ctx_scaled ? get_canvas_scale() : 1);
+					mid = pos / length * canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
+					width = canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
+					height /= ctx_scaled ? get_canvas_scale() : 1;
+				}
+				ctx.fillStyle = progressBarBackgroundColor;
+				ctx.fillRect(mid, top, width - mid, height);
+				ctx.fillStyle = progressBarForegroundColor;
+				ctx.fillRect(0, top, mid, height);
+			}
+		};
+		var doLoadError = function(originOfError) {
+			var drawError = function() {
+				ctx.fillStyle = "black";
+				ctx.fillRect(0, 0, options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
+				ctx.strokeStyle = "red";
+				ctx.lineWidth = 3;
+				ctx.moveTo(0, 0);
+				ctx.lineTo(options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
+				ctx.moveTo(0, options.c_h ? options.c_h : hdr.height);
+				ctx.lineTo(options.c_w ? options.c_w : hdr.width, 0);
+				ctx.stroke();
+			};
+			loadError = originOfError;
+			hdr = {
+				width: gif.width,
+				height: gif.height
+			};
+			frames = [];
+			drawError();
+		};
+		var doHdr = function(_hdr) {
+			hdr = _hdr;
+			setSizes(hdr.width, hdr.height);
+		};
+		var doGCE = function(gce) {
+			pushFrame();
+			clear();
+			transparency = gce.transparencyGiven ? gce.transparencyIndex : null;
+			delay = gce.delayTime;
+			disposalMethod = gce.disposalMethod;
+		};
+		var pushFrame = function() {
+			if (!frame) return;
+			frames.push({
+				data: frame.getImageData(0, 0, hdr.width, hdr.height),
+				delay
+			});
+			frameOffsets.push({
+				x: 0,
+				y: 0
+			});
+		};
+		var doImg = function(img) {
+			if (!frame) frame = tmpCanvas.getContext("2d", { willReadFrequently: true });
+			var currIdx = frames.length;
+			var ct = img.lctFlag ? img.lct : hdr.gct;
+			if (currIdx > 0) {
+				if (lastDisposalMethod === 3) {
+					if (disposalRestoreFromIdx !== null) frame.putImageData(frames[disposalRestoreFromIdx].data, 0, 0);
+					else frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
+				} else disposalRestoreFromIdx = currIdx - 1;
+				if (lastDisposalMethod === 2) frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
+			}
+			var imgData = frame.getImageData(img.leftPos, img.topPos, img.width, img.height);
+			img.pixels.forEach(function(pixel, i) {
+				if (pixel !== transparency) {
+					imgData.data[i * 4 + 0] = ct[pixel][0];
+					imgData.data[i * 4 + 1] = ct[pixel][1];
+					imgData.data[i * 4 + 2] = ct[pixel][2];
+					imgData.data[i * 4 + 3] = 255;
+				}
+			});
+			frame.putImageData(imgData, img.leftPos, img.topPos);
+			if (!ctx_scaled) {
+				ctx.scale(get_canvas_scale(), get_canvas_scale());
+				ctx_scaled = true;
+			}
+			if (drawWhileLoading) {
+				ctx.drawImage(tmpCanvas, 0, 0);
+				drawWhileLoading = options.auto_play;
+			}
+			lastImg = img;
+		};
+		var player = function() {
+			var i = -1;
+			var iterationCount = 0;
+			/**
+			* Gets the index of the frame "up next".
+			* @returns {number}
+			*/
+			var getNextFrameNo = function() {
+				return (i + (forward ? 1 : -1) + frames.length) % frames.length;
+			};
+			var stepFrame = function(amount) {
+				i = i + amount;
+				putFrame();
+			};
+			var step = function() {
+				var stepping = false;
+				var completeLoop = function() {
+					if (onEndListener !== null) onEndListener(gif);
+					iterationCount++;
+					if (overrideLoopMode !== false || iterationCount < 0) doStep();
+					else {
+						stepping = false;
+						playing = false;
+					}
+				};
+				var doStep = function() {
+					stepping = playing;
+					if (!stepping) return;
+					stepFrame(1);
+					var delay = frames[i].delay * 10;
+					if (!delay) delay = 100;
+					if (getNextFrameNo() === 0) {
+						delay += loopDelay;
+						setTimeout(completeLoop, delay);
+					} else setTimeout(doStep, delay);
+				};
+				return function() {
+					if (!stepping) setTimeout(doStep, 0);
+				};
+			}();
+			var putFrame = function() {
+				var offset;
+				i = parseInt(i, 10);
+				if (i > frames.length - 1) i = 0;
+				if (i < 0) i = 0;
+				offset = frameOffsets[i];
+				tmpCanvas.getContext("2d").putImageData(frames[i].data, offset.x, offset.y);
+				ctx.globalCompositeOperation = "copy";
+				ctx.drawImage(tmpCanvas, 0, 0);
+			};
+			var play = function() {
+				playing = true;
+				step();
+			};
+			var pause = function() {
+				playing = false;
+			};
+			return {
+				init: function() {
+					if (loadError) return;
+					if (!(options.c_w && options.c_h)) ctx.scale(get_canvas_scale(), get_canvas_scale());
+					if (options.auto_play) step();
+					else {
+						i = 0;
+						putFrame();
+					}
+				},
+				step,
+				play,
+				pause,
+				playing,
+				move_relative: stepFrame,
+				current_frame: function() {
+					return i;
+				},
+				length: function() {
+					return frames.length;
+				},
+				move_to: function(frame_idx) {
+					i = frame_idx;
+					putFrame();
+				}
+			};
+		}();
+		var doDecodeProgress = function(draw) {
+			doShowProgress(stream.pos, stream.data.length, draw);
+		};
+		var doNothing = function() {};
+		/**
+		* @param{boolean=} draw Whether to draw progress bar or not; this is not idempotent because of translucency.
+		*                       Note that this means that the text will be unsynchronized with the progress bar on non-frames;
+		*                       but those are typically so small (GCE etc.) that it doesn't really matter. TODO: Do this properly.
+		*/
+		var withProgress = function(fn, draw) {
+			return function(block) {
+				fn(block);
+				doDecodeProgress(draw);
+			};
+		};
+		var handler = {
+			hdr: withProgress(doHdr),
+			gce: withProgress(doGCE),
+			com: withProgress(doNothing),
+			app: { NETSCAPE: withProgress(doNothing) },
+			img: withProgress(doImg, true),
+			eof: function(block) {
+				pushFrame();
+				doDecodeProgress(false);
+				if (!(options.c_w && options.c_h)) {
+					canvas.width = hdr.width * get_canvas_scale();
+					canvas.height = hdr.height * get_canvas_scale();
+				}
+				player.init();
+				loading = false;
+				if (load_callback) load_callback(gif);
+			}
+		};
+		var init = function() {
+			var parent = gif.parentNode;
+			var div = document.createElement("div");
+			canvas = document.createElement("canvas");
+			ctx = canvas.getContext("2d", { willReadFrequently: true });
+			toolbar = document.createElement("div");
+			tmpCanvas = document.createElement("canvas");
+			div.width = canvas.width = gif.width;
+			div.height = canvas.height = gif.height;
+			toolbar.style.minWidth = gif.width + "px";
+			div.className = "jsgif";
+			toolbar.className = "jsgif_toolbar";
+			div.appendChild(canvas);
+			div.appendChild(toolbar);
+			parent.insertBefore(div, gif);
+			parent.removeChild(gif);
+			if (options.c_w && options.c_h) setSizes(options.c_w, options.c_h);
+			initialized = true;
+		};
+		var get_canvas_scale = function() {
+			var scale;
+			if (options.max_width && hdr && hdr.width > options.max_width) scale = options.max_width / hdr.width;
+			else scale = 1;
+			return scale;
+		};
+		var canvas, ctx, toolbar, tmpCanvas;
+		var initialized = false;
+		var load_callback = false;
+		var load_setup = function(callback) {
+			if (loading) return false;
+			if (callback) load_callback = callback;
+			else load_callback = false;
+			loading = true;
+			frames = [];
+			clear();
+			disposalRestoreFromIdx = null;
+			lastDisposalMethod = null;
+			frame = null;
+			lastImg = null;
+			return true;
+		};
+		return {
+			play: player.play,
+			pause: player.pause,
+			move_relative: player.move_relative,
+			move_to: player.move_to,
+			get_playing: function() {
+				return playing;
+			},
+			get_canvas: function() {
+				return canvas;
+			},
+			get_canvas_scale: function() {
+				return get_canvas_scale();
+			},
+			get_loading: function() {
+				return loading;
+			},
+			get_auto_play: function() {
+				return options.auto_play;
+			},
+			get_length: function() {
+				return player.length();
+			},
+			get_current_frame: function() {
+				return player.current_frame();
+			},
+			load_url: function(src, callback) {
+				if (!load_setup(callback)) return;
+				var h = new XMLHttpRequest();
+				h.open("GET", src, true);
+				if ("overrideMimeType" in h) h.overrideMimeType("text/plain; charset=x-user-defined");
+				else if ("responseType" in h) h.responseType = "arraybuffer";
+				else h.setRequestHeader("Accept-Charset", "x-user-defined");
+				h.onloadstart = function() {
+					if (!initialized) init();
+				};
+				h.onload = function(e) {
+					if (this.status != 200) doLoadError("xhr - response");
+					if (!("response" in this)) this.response = new VBArray(this.responseText).toArray().map(String.fromCharCode).join("");
+					var data = this.response;
+					if (data.toString().indexOf("ArrayBuffer") > 0) data = new Uint8Array(data);
+					stream = new Stream(data);
+					setTimeout(doParse, 0);
+				};
+				h.onprogress = function(e) {
+					if (e.lengthComputable) doShowProgress(e.loaded, e.total, true);
+				};
+				h.onerror = function() {
+					doLoadError("xhr");
+				};
+				h.send();
+			},
+			load: function(callback) {
+				this.load_url(gif.getAttribute("rel:animated_src") || gif.src, callback);
+			},
+			load_raw: function(arr, callback) {
+				if (!load_setup(callback)) return;
+				if (!initialized) init();
+				stream = new Stream(arr);
+				setTimeout(doParse, 0);
+			},
+			get_frames: function() {
+				return frames;
+			},
+			set_frame_offset: setFrameOffset
+		};
+	};
+}));
+// src/Utils/Texture.js
+/**
+* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
+* whose entire alpha channel is 0, while leaving alpha-masked images intact.
+*
+* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
+* @return {boolean} True if zero-alpha pixels were promoted
+*/
+function promoteZeroAlphaRgbToAlpha(pixels) {
+	if (!pixels || pixels.length < 4) return false;
+	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
+	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
+	return true;
+}
+var Texture, _retainedBlobs;
+var init_Texture = __esmMin((() => {
+	init_Targa();
+	init_libgif();
+	Texture = {};
+	_retainedBlobs = /* @__PURE__ */ new Set();
+	Texture.retainBlob = function retainBlob(url) {
+		if (typeof url === "string" && url.startsWith("blob:")) _retainedBlobs.add(url);
+	};
+	Texture.releaseBlob = function releaseBlob(url) {
+		if (typeof url === "string" && _retainedBlobs.delete(url)) {
+			URL.revokeObjectURL(url);
+			return true;
+		}
+		return false;
+	};
+	/**
+	* Texture Constructor
+	*
+	* @param {string|object} data
+	* @param {function} oncomplete callback
+	*/
+	Texture.load = function load(data, oncomplete) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		if (!data) {
+			args.unshift(false);
+			oncomplete.apply(null, args);
+			return;
+		}
+		if (data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				args.unshift(true);
+				oncomplete.apply(tga.getCanvas(), args);
+			} catch (e) {
+				console.error(e.message);
+				args.unshift(false);
+				oncomplete.apply(null, args);
+			}
+			return;
+		}
+		const img = new Image();
+		img.decoding = "async";
+		img.src = data;
+		img.onload = function OnLoadClosure() {
+			if (typeof data === "string" && data.startsWith("blob:") && !_retainedBlobs.has(data)) URL.revokeObjectURL(data);
+			const canvas = document.createElement("canvas");
+			const ctx = canvas.getContext("2d", { willReadFrequently: true });
+			canvas.width = this.width;
+			canvas.height = this.height;
+			ctx.drawImage(this, 0, 0, this.width, this.height);
+			Texture.removeMagenta(canvas);
+			args.unshift(true);
+			oncomplete.apply(canvas, args);
+		};
+		img.onerror = function OnErrorClosure() {
+			if (typeof data === "string" && data.startsWith("blob:") && !_retainedBlobs.has(data)) URL.revokeObjectURL(data);
+			args.unshift(false);
+			oncomplete.apply(null, args);
+		};
+	};
+	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const dummyParent = document.createElement("div");
+		const img = new Image();
+		dummyParent.appendChild(img);
+		img.onload = function() {
+			try {
+				const gif = new SuperGif({
+					gif: img,
+					auto_play: false,
+					vp_w: img.width,
+					vp_h: img.height
+				});
+				gif.load(function() {
+					const frameCount = gif.get_length();
+					const frameWidth = img.width;
+					const frameHeight = img.height;
+					const framesData = gif.get_frames();
+					const frameDelays = [];
+					const fLineCount = Math.ceil(Math.sqrt(frameCount * frameWidth / frameHeight));
+					const spriteSheetWidth = fLineCount * frameWidth;
+					const spriteSheetHeight = Math.ceil(frameCount / fLineCount) * frameHeight;
+					const canvas = document.createElement("canvas");
+					canvas.width = spriteSheetWidth;
+					canvas.height = spriteSheetHeight;
+					const ctx = canvas.getContext("2d", { willReadFrequently: true });
+					for (let i = 0; i < frameCount; i++) {
+						const delay = framesData[i] && framesData[i].delay ? framesData[i].delay : 10;
+						frameDelays.push(delay * 10);
+						gif.move_to(i);
+						const frameCanvas = gif.get_canvas();
+						const row = Math.floor(i / fLineCount);
+						const col = i % fLineCount;
+						ctx.drawImage(frameCanvas, col * frameWidth, row * frameHeight);
+					}
+					Texture.removeMagenta(canvas);
+					canvas.isAnimated = true;
+					canvas.frameDelays = frameDelays;
+					canvas.frameWidth = frameWidth;
+					canvas.frameHeight = frameHeight;
+					canvas.frameCount = frameCount;
+					canvas.framesPerRow = fLineCount;
+					canvas.currentFrame = 0;
+					canvas.lastFrameChange = Date.now();
+					args.unshift(true);
+					callback.apply(canvas, args);
+				});
+			} catch (_e) {
+				args.unshift(false);
+				callback.apply(null, args);
+			}
+		};
+		const blob = new Blob([buffer], { type: "image/gif" });
+		img.src = URL.createObjectURL(blob);
+	};
+	/**
+	* Remove magenta pixels from image
+	*
+	* @param {HTMLElement} canvas
+	*/
+	Texture.removeMagenta = function removeMagenta(canvas) {
+		const w = canvas.width;
+		const h = canvas.height;
+		if (!w || !h) return;
+		const ctx = canvas.getContext("2d", { willReadFrequently: true });
+		const imageData = ctx.getImageData(0, 0, w, h);
+		const data = imageData.data;
+		for (let i = 0; i < data.length; i += 4) if (data[i] >= 248 && data[i + 1] < 8 && data[i + 2] >= 248) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+		ctx.putImageData(imageData, 0, 0);
+	};
+	/**
+	* A world texture's pixels as the client keeps them (TextureCache::Create, CTextureDX12::UploadCopy): a texture
+	* with an alpha channel (TGA, PNG) in A4R4G4B4, any other in A1R5G5B5. Each channel loses its low bits and the
+	* shader reads it back with the bits repeated (5 bits: v << 3 | v >> 2; 4 bits: v * 17). The pixels whose packed
+	* colour is magenta (0x7C1F, 0xF0F) are cleared.
+	*
+	* @param {Uint8ClampedArray|Uint8Array} data RGBA pixels, changed in place
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.quantize16 = function quantize16(data, alpha) {
+		const n = data.length;
+		if (alpha) {
+			for (let i = 0; i < n; i += 4) {
+				const r = data[i] >> 4;
+				const g = data[i + 1] >> 4;
+				const b = data[i + 2] >> 4;
+				if (r === 15 && g === 0 && b === 15) {
+					data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+					continue;
+				}
+				data[i] = r * 17;
+				data[i + 1] = g * 17;
+				data[i + 2] = b * 17;
+				data[i + 3] = (data[i + 3] >> 4) * 17;
+			}
+			return;
+		}
+		for (let i = 0; i < n; i += 4) {
+			const r = data[i] >> 3;
+			const g = data[i + 1] >> 3;
+			const b = data[i + 2] >> 3;
+			if (r === 31 && g === 0 && b === 31) {
+				data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
+				continue;
+			}
+			data[i] = r << 3 | r >> 2;
+			data[i + 1] = g << 3 | g >> 2;
+			data[i + 2] = b << 3 | b >> 2;
+			data[i + 3] = data[i + 3] & 128 ? 255 : 0;
+		}
+	};
+	/**
+	* Texture.quantize16 on a canvas
+	*
+	* @param {HTMLCanvasElement} canvas
+	* @param {boolean} alpha A4R4G4B4
+	*/
+	Texture.toClientFormat = function toClientFormat(canvas, alpha) {
+		const ctx = canvas.getContext("2d", { willReadFrequently: true });
+		const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+		Texture.quantize16(imageData.data, alpha);
+		ctx.putImageData(imageData, 0, 0);
+	};
+	/**
+	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
+	*
+	* @param {string|ArrayBuffer} data
+	* @param {object} options
+	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
+	*/
+	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
+		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
+			try {
+				const tga = new Targa();
+				tga.load(new Uint8Array(data));
+				const canvas = document.createElement("canvas");
+				canvas.width = tga.header.width;
+				canvas.height = tga.header.height;
+				const ctx = canvas.getContext("2d", { willReadFrequently: true });
+				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
+				promoteZeroAlphaRgbToAlpha(imageData.data);
+				ctx.putImageData(imageData, 0, 0);
+				oncomplete.call(canvas, true);
+			} catch (e) {
+				console.error(e.message);
+				oncomplete.call(null, false);
+			}
+			return;
+		}
+		Texture.load(data, oncomplete);
+	};
+}));
 // src/Core/MemoryManager.js
 var _memory, _rememberTime, _lastCheckTick, _cleanUpInterval, _cleaningInProgress, _cleanIndex, _filesToClean, MemoryManager;
 var init_MemoryManager = __esmMin((() => {
 	init_MemoryItem();
 	init_Configs();
 	init_PerfProbe();
+	init_Texture();
 	_memory = {};
 	_rememberTime = Configs.get("memoryCacheTTL", 3e5);
 	_lastCheckTick = 0;
@@ -13183,7 +14395,9 @@ var init_MemoryManager = __esmMin((() => {
 						}
 					}
 					break;
-				default: if (file.match && file.match(/^blob:/)) URL.revokeObjectURL(file);
+				default: if (file.match && file.match(/^blob:/)) {
+					if (!Texture.releaseBlob(file)) URL.revokeObjectURL(file);
+				}
 			}
 			delete _memory[filename];
 		};
@@ -81749,37 +82963,6 @@ var init_Graphics = __esmMin((() => {
 	GraphicsSettings = Preferences.get("Graphics", defaultGraphicsSettings, 1.1);
 	GraphicsSettings.defaults = cleanDefaults;
 }));
-// src/Utils/wasmLoader.js
-var base64ToUint8Array, createWasmLoader;
-var init_wasmLoader = __esmMin((() => {
-	base64ToUint8Array = (base64) => {
-		const binaryString = atob(base64);
-		const len = binaryString.length;
-		const bytes = new Uint8Array(len);
-		for (let i = 0; i < len; ++i) bytes[i] = binaryString.charCodeAt(i);
-		return bytes;
-	};
-	createWasmLoader = (base64, name, imports = {}) => {
-		let instance = null;
-		let failed = false;
-		return () => {
-			if (instance) return instance;
-			if (failed) return null;
-			if (typeof WebAssembly !== "object" || typeof WebAssembly.Module !== "function") {
-				failed = true;
-				return null;
-			}
-			try {
-				instance = new WebAssembly.Instance(new WebAssembly.Module(base64ToUint8Array(base64)), imports);
-				return instance;
-			} catch (e) {
-				failed = true;
-				console.warn(`Loaderswasm${name} - Failed to instantiate WASM module`, e);
-				return null;
-			}
-		};
-	};
-}));
 // src/Loaders/wasm/paletteConvert.js
 var PALETTE_CONVERT_WASM_BASE64, getPaletteConvertWasm;
 var init_paletteConvert = __esmMin((() => {
@@ -85993,1181 +87176,6 @@ var init_VerticalFlip$2 = __esmMin((() => {
 var VerticalFlip_default;
 var init_VerticalFlip$1 = __esmMin((() => {
 	VerticalFlip_default = "#version 300 es\r\nprecision highp float;\r\nin vec2 vTextureCoord;\r\nout vec4 fragColor;\r\nuniform sampler2D uTexture;\r\nvoid main() {\r\n	fragColor = texture(uTexture, vec2(vTextureCoord.x, 1.0 - vTextureCoord.y));\r\n}";
-}));
-// src/Loaders/wasm/targa.js
-var TARGA_WASM_BASE64, getTargaWasm;
-var init_targa = __esmMin((() => {
-	init_wasmLoader();
-	TARGA_WASM_BASE64 = "AGFzbQEAAAABCgFgBX9/f39/AX8DAgEABQMBAAEHFgIGbWVtb3J5AgAJZGVjb2RlUkxFAAAKuwIBuAIBCn9BACEFQQAhDAJAA0AgDCADTw0BQQAhBiAFIAJJBEAgACAFai0AACEGCyAFQQFqIQUgBkH/AHEhByAHQQFqIQcgBkGAAXEEQCAFIQsgACALaiEKIAUgBGohBSAMIAcgBGxqIANLBEBBfw8LQQAhCQJAA0AgCSAHTw0BIAwgA08NAUEAIQgCQANAIAggBE8NASAMIANPDQFBACEOIAsgCGogAkkEQCAKIAhqLQAAIQ4LIAEgDGogDjoAACAMQQFqIQwgCEEBaiEIDAALCyAJQQFqIQkMAAsLBSAHIARsIQ1BACEIAkADQCAIIA1PDQEgDCADTw0BQQAhDiAFIAJJBEAgACAFai0AACEOCyABIAxqIA46AAAgBUEBaiEFIAxBAWohDCAIQQFqIQgMAAsLCwwACwsgDAs=";
-	getTargaWasm = createWasmLoader(TARGA_WASM_BASE64, "targa");
-}));
-// src/Loaders/Targa.js
-/**
-* Check the header of TGA file to detect errors
-*
-* @param {object} tga header structure
-* @throws Error
-*/
-function checkHeader(header) {
-	if (header.imageType === Targa.Type.NO_DATA) throw new Error("Targa::checkHeader() - No data");
-	if (header.hasColorMap) {
-		if (header.colorMapLength > 256 || header.colorMapDepth !== 24 || header.colorMapType !== 1) throw new Error("Targa::checkHeader() - Invalid colormap for indexed type");
-	} else if (header.colorMapType) throw new Error("Targa::checkHeader() - Why does the image contain a palette ?");
-	if (header.width <= 0 || header.height <= 0) throw new Error("Targa::checkHeader() - Invalid image size");
-	if (header.pixelDepth !== 8 && header.pixelDepth !== 16 && header.pixelDepth !== 24 && header.pixelDepth !== 32) throw new Error(`Targa::checkHeader() - Invalid pixel size "${header.pixelDepth}"`);
-}
-/**
-* Decode RLE compression
-*
-* @param {Uint8Array} data
-* @param {number} offset in data to start loading RLE
-* @param {number} pixel count
-* @param {number} output buffer size
-*/
-function decodeRLE(data, offset, pixelSize, outputSize) {
-	let pos, c, count, i;
-	const output = new Uint8Array(outputSize);
-	const pixels = new Uint8Array(pixelSize);
-	pos = 0;
-	while (pos < outputSize) {
-		c = data[offset++];
-		count = (c & 127) + 1;
-		if (c & 128) {
-			for (i = 0; i < pixelSize; ++i) pixels[i] = data[offset++];
-			if (pos + count * pixelSize > outputSize) throw new RangeError("Targa: RLE packet exceeds image size");
-			for (i = 0; i < count; ++i) {
-				output.set(pixels, pos);
-				pos += pixelSize;
-			}
-		} else {
-			count *= pixelSize;
-			for (i = 0; i < count; ++i) output[pos++] = data[offset++];
-		}
-	}
-	return output;
-}
-var Targa;
-var init_Targa = __esmMin((() => {
-	init_targa();
-	Targa = class Targa {
-		constructor() {}
-		/**
-		* @var {object} TGA type constants
-		*/
-		static Type = {
-			NO_DATA: 0,
-			INDEXED: 1,
-			RGB: 2,
-			GREY: 3,
-			RLE_INDEXED: 9,
-			RLE_RGB: 10,
-			RLE_GREY: 11
-		};
-		/**
-		* @var {object} TGA origin constants
-		*/
-		static Origin = {
-			BOTTOM_LEFT: 0,
-			BOTTOM_RIGHT: 1,
-			TOP_LEFT: 2,
-			TOP_RIGHT: 3,
-			SHIFT: 4,
-			MASK: 48
-		};
-		/**
-		* Open a targa file using XHR, be aware with Cross Domain files...
-		*
-		* @param {string} path - Path of the filename to load
-		* @param {function} callback - callback to trigger when the file is loaded
-		*/
-		open(path, callback) {
-			const tga = this;
-			const req = new XMLHttpRequest();
-			req.responseType = "arraybuffer";
-			req.open("GET", path, true);
-			req.onload = function() {
-				if (this.status === 200) {
-					tga.load(new Uint8Array(req.response));
-					if (callback) callback.call(tga);
-				}
-			};
-			req.send(null);
-		}
-		/**
-		* Load and parse a TGA file
-		*
-		* @param {Uint8Array} data - TGA file buffer array
-		*/
-		load(data) {
-			let offset = 0;
-			if (data.length < 18) throw new Error("Targa::load() - Not enough data to contain header");
-			this.header = {
-				idLength: data[offset++],
-				colorMapType: data[offset++],
-				imageType: data[offset++],
-				colorMapIndex: data[offset++] | data[offset++] << 8,
-				colorMapLength: data[offset++] | data[offset++] << 8,
-				colorMapDepth: data[offset++],
-				offsetX: data[offset++] | data[offset++] << 8,
-				offsetY: data[offset++] | data[offset++] << 8,
-				width: data[offset++] | data[offset++] << 8,
-				height: data[offset++] | data[offset++] << 8,
-				pixelDepth: data[offset++],
-				flags: data[offset++]
-			};
-			this.header.hasEncoding = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.RLE_RGB || this.header.imageType === Targa.Type.RLE_GREY;
-			this.header.hasColorMap = this.header.imageType === Targa.Type.RLE_INDEXED || this.header.imageType === Targa.Type.INDEXED;
-			this.header.isGreyColor = this.header.imageType === Targa.Type.RLE_GREY || this.header.imageType === Targa.Type.GREY;
-			checkHeader(this.header);
-			offset += this.header.idLength;
-			if (offset >= data.length) throw new Error("Targa::load() - No data");
-			if (this.header.hasColorMap) {
-				const colorMapSize = this.header.colorMapLength * (this.header.colorMapDepth >> 3);
-				this.palette = data.subarray(offset, offset + colorMapSize);
-				offset += colorMapSize;
-			}
-			const pixelSize = this.header.pixelDepth >> 3;
-			const imageSize = this.header.width * this.header.height;
-			const pixelTotal = imageSize * pixelSize;
-			if (this.header.hasEncoding) this.imageData = this.decodeRLEData(data, offset, pixelSize, pixelTotal);
-			else this.imageData = data.subarray(offset, offset + (this.header.hasColorMap ? imageSize : pixelTotal));
-		}
-		/**
-		* Decode RLE data using WASM if available, otherwise JS fallback
-		*/
-		decodeRLEData(data, offset, pixelSize, outputSize) {
-			const wasm = getTargaWasm();
-			if (wasm && wasm.exports.decodeRLE) {
-				const memory = wasm.exports.memory;
-				const srcPtr = 0;
-				const maxNeeded = outputSize + Math.ceil(outputSize / pixelSize);
-				const srcBytes = Math.min(Math.max(0, data.length - offset), maxNeeded);
-				const dstPtr = srcBytes + 3 & -4;
-				const totalBytesNeeded = dstPtr + outputSize;
-				if (memory.buffer.byteLength < totalBytesNeeded) try {
-					memory.grow(Math.ceil((totalBytesNeeded - memory.buffer.byteLength) / 65536));
-				} catch (_e) {
-					return decodeRLE(data, offset, pixelSize, outputSize);
-				}
-				new Uint8Array(memory.buffer, srcPtr, srcBytes).set(data.subarray(offset, offset + srcBytes));
-				const bytesWritten = wasm.exports.decodeRLE(srcPtr, dstPtr, srcBytes, outputSize, pixelSize);
-				if (bytesWritten < 0) throw new RangeError("Targa: RLE packet exceeds image size");
-				if (bytesWritten >= outputSize) return new Uint8Array(new Uint8Array(memory.buffer, dstPtr, outputSize));
-				const out = new Uint8Array(outputSize);
-				out.set(new Uint8Array(memory.buffer, dstPtr, bytesWritten));
-				return out;
-			}
-			return decodeRLE(data, offset, pixelSize, outputSize);
-		}
-		/**
-		* Return a ImageData object from a TGA file
-		*
-		* @param {object} imageData - Optional ImageData to work with
-		* @returns {object} imageData
-		*/
-		getImageData(imageData) {
-			const width = this.header.width;
-			const height = this.header.height;
-			if (!imageData) imageData = {
-				width,
-				height,
-				data: new Uint8ClampedArray(width * height * 4)
-			};
-			const origin = (this.header.flags & Targa.Origin.MASK) >> Targa.Origin.SHIFT;
-			let x_start, x_step, x_end, y_start, y_step, y_end;
-			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.TOP_RIGHT) {
-				y_start = 0;
-				y_step = 1;
-				y_end = height;
-			} else {
-				y_start = height - 1;
-				y_step = -1;
-				y_end = -1;
-			}
-			if (origin === Targa.Origin.TOP_LEFT || origin === Targa.Origin.BOTTOM_LEFT) {
-				x_start = 0;
-				x_step = 1;
-				x_end = width;
-			} else {
-				x_start = width - 1;
-				x_step = -1;
-				x_end = -1;
-			}
-			const data = imageData.data;
-			const input = this.imageData;
-			const buffer32 = new Uint32Array(data.buffer);
-			let i = 0;
-			switch (this.header.pixelDepth) {
-				case 8:
-					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const v = input[i++];
-							buffer32[rowOffset + x] = 255 << 24 | v << 16 | v << 8 | v;
-						}
-					}
-					else {
-						const colormap = this.palette;
-						for (let y = y_start; y !== y_end; y += y_step) {
-							const rowOffset = y * width;
-							for (let x = x_start; x !== x_end; x += x_step) {
-								const idx = input[i++] * 3;
-								const b = colormap[idx + 0];
-								const g = colormap[idx + 1];
-								const r = colormap[idx + 2];
-								buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
-							}
-						}
-					}
-					break;
-				case 16:
-					if (this.header.isGreyColor) for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const intensity = input[i++];
-							const alpha = input[i++];
-							buffer32[rowOffset + x] = alpha << 24 | intensity << 16 | intensity << 8 | intensity;
-						}
-					}
-					else for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const color = input[i] | input[i + 1] << 8;
-							i += 2;
-							const r = (color & 31744) >> 7;
-							const g = (color & 992) >> 2;
-							const b = (color & 31) << 3;
-							const a = color & 32768 ? 255 : 0;
-							buffer32[rowOffset + x] = a << 24 | b << 16 | g << 8 | r;
-						}
-					}
-					break;
-				case 24:
-					for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const b = input[i++];
-							const g = input[i++];
-							const r = input[i++];
-							buffer32[rowOffset + x] = 255 << 24 | b << 16 | g << 8 | r;
-						}
-					}
-					break;
-				case 32: {
-					const MAGENTA_MASK = 0xff00ff;
-					const PIXEL_MASK = 0xffffff;
-					for (let y = y_start; y !== y_end; y += y_step) {
-						const rowOffset = y * width;
-						for (let x = x_start; x !== x_end; x += x_step) {
-							const pixel = input[i + 3] << 24 | input[i] << 16 | input[i + 1] << 8 | input[i + 2];
-							i += 4;
-							buffer32[rowOffset + x] = (pixel & PIXEL_MASK) === MAGENTA_MASK ? 0 : pixel;
-						}
-					}
-					break;
-				}
-			}
-			return imageData;
-		}
-		/**
-		* Return a canvas with the TGA render on it
-		*
-		* @returns {object} CanvasElement
-		*/
-		getCanvas() {
-			const canvas = document.createElement("canvas");
-			const ctx = canvas.getContext("2d");
-			const imageData = ctx.createImageData(this.header.width, this.header.height);
-			canvas.width = this.header.width;
-			canvas.height = this.header.height;
-			ctx.putImageData(this.getImageData(imageData), 0, 0);
-			return canvas;
-		}
-		/**
-		* Return a dataURI of the TGA file
-		*
-		* @param {string} type - Optional image content-type to output (default: image/png)
-		* @returns {string} url
-		*/
-		getDataURL(type) {
-			return this.getCanvas().toDataURL(type || "image/png");
-		}
-	};
-}));
-// src/Vendors/libgif.js
-var bitsToNum, byteToBitArr, Stream, lzwDecode, parseGIF, SuperGif;
-var init_libgif = __esmMin((() => {
-	bitsToNum = function(ba) {
-		return ba.reduce(function(s, n) {
-			return s * 2 + n;
-		}, 0);
-	};
-	byteToBitArr = function(bite) {
-		var a = [];
-		for (var i = 7; i >= 0; i--) a.push(!!(bite & 1 << i));
-		return a;
-	};
-	Stream = function(data) {
-		this.data = data;
-		this.len = this.data.length;
-		this.pos = 0;
-		this.readByte = function() {
-			if (this.pos >= this.data.length) throw new Error("Attempted to read past end of stream.");
-			if (data instanceof Uint8Array) return data[this.pos++];
-			else return data.charCodeAt(this.pos++) & 255;
-		};
-		this.readBytes = function(n) {
-			var bytes = [];
-			for (var i = 0; i < n; i++) bytes.push(this.readByte());
-			return bytes;
-		};
-		this.read = function(n) {
-			var s = "";
-			for (var i = 0; i < n; i++) s += String.fromCharCode(this.readByte());
-			return s;
-		};
-		this.readUnsigned = function() {
-			var a = this.readBytes(2);
-			return (a[1] << 8) + a[0];
-		};
-	};
-	lzwDecode = function(minCodeSize, data) {
-		var pos = 0;
-		var readCode = function(size) {
-			var code = 0;
-			for (var i = 0; i < size; i++) {
-				if (data.charCodeAt(pos >> 3) & 1 << (pos & 7)) code |= 1 << i;
-				pos++;
-			}
-			return code;
-		};
-		var output = [];
-		var clearCode = 1 << minCodeSize;
-		var eoiCode = clearCode + 1;
-		var codeSize = minCodeSize + 1;
-		var dict = [];
-		var clear = function() {
-			dict = [];
-			codeSize = minCodeSize + 1;
-			for (var i = 0; i < clearCode; i++) dict[i] = [i];
-			dict[clearCode] = [];
-			dict[eoiCode] = null;
-		};
-		var code;
-		var last;
-		while (true) {
-			last = code;
-			code = readCode(codeSize);
-			if (code === clearCode) {
-				clear();
-				continue;
-			}
-			if (code === eoiCode) break;
-			if (code < dict.length) {
-				if (last !== clearCode) dict.push(dict[last].concat(dict[code][0]));
-			} else {
-				if (code !== dict.length) throw new Error("Invalid LZW code.");
-				dict.push(dict[last].concat(dict[last][0]));
-			}
-			output.push.apply(output, dict[code]);
-			if (dict.length === 1 << codeSize && codeSize < 12) codeSize++;
-		}
-		return output;
-	};
-	parseGIF = function(st, handler) {
-		handler || (handler = {});
-		var parseCT = function(entries) {
-			var ct = [];
-			for (var i = 0; i < entries; i++) ct.push(st.readBytes(3));
-			return ct;
-		};
-		var readSubBlocks = function() {
-			var size, data = "";
-			do {
-				size = st.readByte();
-				data += st.read(size);
-			} while (size !== 0);
-			return data;
-		};
-		var parseHeader = function() {
-			var hdr = {};
-			hdr.sig = st.read(3);
-			hdr.ver = st.read(3);
-			if (hdr.sig !== "GIF") throw new Error("Not a GIF file.");
-			hdr.width = st.readUnsigned();
-			hdr.height = st.readUnsigned();
-			var bits = byteToBitArr(st.readByte());
-			hdr.gctFlag = bits.shift();
-			hdr.colorRes = bitsToNum(bits.splice(0, 3));
-			hdr.sorted = bits.shift();
-			hdr.gctSize = bitsToNum(bits.splice(0, 3));
-			hdr.bgColor = st.readByte();
-			hdr.pixelAspectRatio = st.readByte();
-			if (hdr.gctFlag) hdr.gct = parseCT(1 << hdr.gctSize + 1);
-			handler.hdr && handler.hdr(hdr);
-		};
-		var parseExt = function(block) {
-			var parseGCExt = function(block) {
-				st.readByte();
-				var bits = byteToBitArr(st.readByte());
-				block.reserved = bits.splice(0, 3);
-				block.disposalMethod = bitsToNum(bits.splice(0, 3));
-				block.userInput = bits.shift();
-				block.transparencyGiven = bits.shift();
-				block.delayTime = st.readUnsigned();
-				block.transparencyIndex = st.readByte();
-				block.terminator = st.readByte();
-				handler.gce && handler.gce(block);
-			};
-			var parseComExt = function(block) {
-				block.comment = readSubBlocks();
-				handler.com && handler.com(block);
-			};
-			var parsePTExt = function(block) {
-				st.readByte();
-				block.ptHeader = st.readBytes(12);
-				block.ptData = readSubBlocks();
-				handler.pte && handler.pte(block);
-			};
-			var parseAppExt = function(block) {
-				var parseNetscapeExt = function(block) {
-					st.readByte();
-					block.unknown = st.readByte();
-					block.iterations = st.readUnsigned();
-					block.terminator = st.readByte();
-					handler.app && handler.app.NETSCAPE && handler.app.NETSCAPE(block);
-				};
-				var parseUnknownAppExt = function(block) {
-					block.appData = readSubBlocks();
-					handler.app && handler.app[block.identifier] && handler.app[block.identifier](block);
-				};
-				st.readByte();
-				block.identifier = st.read(8);
-				block.authCode = st.read(3);
-				switch (block.identifier) {
-					case "NETSCAPE":
-						parseNetscapeExt(block);
-						break;
-					default: parseUnknownAppExt(block);
-				}
-			};
-			var parseUnknownExt = function(block) {
-				block.data = readSubBlocks();
-				handler.unknown && handler.unknown(block);
-			};
-			block.label = st.readByte();
-			switch (block.label) {
-				case 249:
-					block.extType = "gce";
-					parseGCExt(block);
-					break;
-				case 254:
-					block.extType = "com";
-					parseComExt(block);
-					break;
-				case 1:
-					block.extType = "pte";
-					parsePTExt(block);
-					break;
-				case 255:
-					block.extType = "app";
-					parseAppExt(block);
-					break;
-				default:
-					block.extType = "unknown";
-					parseUnknownExt(block);
-			}
-		};
-		var parseImg = function(img) {
-			var deinterlace = function(pixels, width) {
-				var newPixels = new Array(pixels.length);
-				var rows = pixels.length / width;
-				var cpRow = function(toRow, fromRow) {
-					var fromPixels = pixels.slice(fromRow * width, (fromRow + 1) * width);
-					newPixels.splice.apply(newPixels, [toRow * width, width].concat(fromPixels));
-				};
-				var offsets = [
-					0,
-					4,
-					2,
-					1
-				];
-				var steps = [
-					8,
-					8,
-					4,
-					2
-				];
-				var fromRow = 0;
-				for (var pass = 0; pass < 4; pass++) for (var toRow = offsets[pass]; toRow < rows; toRow += steps[pass]) {
-					cpRow(toRow, fromRow);
-					fromRow++;
-				}
-				return newPixels;
-			};
-			img.leftPos = st.readUnsigned();
-			img.topPos = st.readUnsigned();
-			img.width = st.readUnsigned();
-			img.height = st.readUnsigned();
-			var bits = byteToBitArr(st.readByte());
-			img.lctFlag = bits.shift();
-			img.interlaced = bits.shift();
-			img.sorted = bits.shift();
-			img.reserved = bits.splice(0, 2);
-			img.lctSize = bitsToNum(bits.splice(0, 3));
-			if (img.lctFlag) img.lct = parseCT(1 << img.lctSize + 1);
-			img.lzwMinCodeSize = st.readByte();
-			var lzwData = readSubBlocks();
-			img.pixels = lzwDecode(img.lzwMinCodeSize, lzwData);
-			if (img.interlaced) img.pixels = deinterlace(img.pixels, img.width);
-			handler.img && handler.img(img);
-		};
-		var parseBlock = function() {
-			var block = {};
-			block.sentinel = st.readByte();
-			switch (String.fromCharCode(block.sentinel)) {
-				case "!":
-					block.type = "ext";
-					parseExt(block);
-					break;
-				case ",":
-					block.type = "img";
-					parseImg(block);
-					break;
-				case ";":
-					block.type = "eof";
-					handler.eof && handler.eof(block);
-					break;
-				default: throw new Error("Unknown block: 0x" + block.sentinel.toString(16));
-			}
-			if (block.type !== "eof") setTimeout(parseBlock, 0);
-		};
-		var parse = function() {
-			parseHeader();
-			setTimeout(parseBlock, 0);
-		};
-		parse();
-	};
-	SuperGif = function(opts) {
-		var options = {
-			vp_l: 0,
-			vp_t: 0,
-			vp_w: null,
-			vp_h: null,
-			c_w: null,
-			c_h: null
-		};
-		for (var i in opts) options[i] = opts[i];
-		if (options.vp_w && options.vp_h) options.is_vp = true;
-		var stream;
-		var hdr;
-		var loadError = null;
-		var loading = false;
-		var transparency = null;
-		var delay = null;
-		var disposalMethod = null;
-		var disposalRestoreFromIdx = null;
-		var lastDisposalMethod = null;
-		var frame = null;
-		var lastImg = null;
-		var playing = true;
-		var forward = true;
-		var ctx_scaled = false;
-		var frames = [];
-		var frameOffsets = [];
-		var gif = options.gif;
-		if (typeof options.auto_play == "undefined") options.auto_play = !gif.getAttribute("rel:auto_play") || gif.getAttribute("rel:auto_play") == "1";
-		var onEndListener = options.hasOwnProperty("on_end") ? options.on_end : null;
-		var loopDelay = options.hasOwnProperty("loop_delay") ? options.loop_delay : 0;
-		var overrideLoopMode = options.hasOwnProperty("loop_mode") ? options.loop_mode : "auto";
-		var drawWhileLoading = options.hasOwnProperty("draw_while_loading") ? options.draw_while_loading : true;
-		var showProgressBar = drawWhileLoading ? options.hasOwnProperty("show_progress_bar") ? options.show_progress_bar : true : false;
-		var progressBarHeight = options.hasOwnProperty("progressbar_height") ? options.progressbar_height : 25;
-		var progressBarBackgroundColor = options.hasOwnProperty("progressbar_background_color") ? options.progressbar_background_color : "rgba(255,255,255,0.4)";
-		var progressBarForegroundColor = options.hasOwnProperty("progressbar_foreground_color") ? options.progressbar_foreground_color : "rgba(255,0,22,.8)";
-		var clear = function() {
-			transparency = null;
-			delay = null;
-			lastDisposalMethod = disposalMethod;
-			disposalMethod = null;
-			frame = null;
-		};
-		var doParse = function() {
-			try {
-				parseGIF(stream, handler);
-			} catch (err) {
-				doLoadError("parse");
-			}
-		};
-		var setSizes = function(w, h) {
-			canvas.width = w * get_canvas_scale();
-			canvas.height = h * get_canvas_scale();
-			toolbar.style.minWidth = w * get_canvas_scale() + "px";
-			tmpCanvas.width = w;
-			tmpCanvas.height = h;
-			tmpCanvas.style.width = w + "px";
-			tmpCanvas.style.height = h + "px";
-			tmpCanvas.getContext("2d", { willReadFrequently: true }).setTransform(1, 0, 0, 1, 0, 0);
-		};
-		var setFrameOffset = function(frame, offset) {
-			if (!frameOffsets[frame]) {
-				frameOffsets[frame] = offset;
-				return;
-			}
-			if (typeof offset.x !== "undefined") frameOffsets[frame].x = offset.x;
-			if (typeof offset.y !== "undefined") frameOffsets[frame].y = offset.y;
-		};
-		var doShowProgress = function(pos, length, draw) {
-			if (draw && showProgressBar) {
-				var height = progressBarHeight;
-				var left, mid, top, width;
-				if (options.is_vp) {
-					if (!ctx_scaled) {
-						top = options.vp_t + options.vp_h - height;
-						height = height;
-						left = options.vp_l;
-						mid = left + pos / length * options.vp_w;
-						width = canvas.width;
-					} else {
-						top = (options.vp_t + options.vp_h - height) / get_canvas_scale();
-						height = height / get_canvas_scale();
-						left = options.vp_l / get_canvas_scale();
-						mid = left + pos / length * (options.vp_w / get_canvas_scale());
-						width = canvas.width / get_canvas_scale();
-					}
-				} else {
-					top = (canvas.height - height) / (ctx_scaled ? get_canvas_scale() : 1);
-					mid = pos / length * canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
-					width = canvas.width / (ctx_scaled ? get_canvas_scale() : 1);
-					height /= ctx_scaled ? get_canvas_scale() : 1;
-				}
-				ctx.fillStyle = progressBarBackgroundColor;
-				ctx.fillRect(mid, top, width - mid, height);
-				ctx.fillStyle = progressBarForegroundColor;
-				ctx.fillRect(0, top, mid, height);
-			}
-		};
-		var doLoadError = function(originOfError) {
-			var drawError = function() {
-				ctx.fillStyle = "black";
-				ctx.fillRect(0, 0, options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
-				ctx.strokeStyle = "red";
-				ctx.lineWidth = 3;
-				ctx.moveTo(0, 0);
-				ctx.lineTo(options.c_w ? options.c_w : hdr.width, options.c_h ? options.c_h : hdr.height);
-				ctx.moveTo(0, options.c_h ? options.c_h : hdr.height);
-				ctx.lineTo(options.c_w ? options.c_w : hdr.width, 0);
-				ctx.stroke();
-			};
-			loadError = originOfError;
-			hdr = {
-				width: gif.width,
-				height: gif.height
-			};
-			frames = [];
-			drawError();
-		};
-		var doHdr = function(_hdr) {
-			hdr = _hdr;
-			setSizes(hdr.width, hdr.height);
-		};
-		var doGCE = function(gce) {
-			pushFrame();
-			clear();
-			transparency = gce.transparencyGiven ? gce.transparencyIndex : null;
-			delay = gce.delayTime;
-			disposalMethod = gce.disposalMethod;
-		};
-		var pushFrame = function() {
-			if (!frame) return;
-			frames.push({
-				data: frame.getImageData(0, 0, hdr.width, hdr.height),
-				delay
-			});
-			frameOffsets.push({
-				x: 0,
-				y: 0
-			});
-		};
-		var doImg = function(img) {
-			if (!frame) frame = tmpCanvas.getContext("2d", { willReadFrequently: true });
-			var currIdx = frames.length;
-			var ct = img.lctFlag ? img.lct : hdr.gct;
-			if (currIdx > 0) {
-				if (lastDisposalMethod === 3) {
-					if (disposalRestoreFromIdx !== null) frame.putImageData(frames[disposalRestoreFromIdx].data, 0, 0);
-					else frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
-				} else disposalRestoreFromIdx = currIdx - 1;
-				if (lastDisposalMethod === 2) frame.clearRect(lastImg.leftPos, lastImg.topPos, lastImg.width, lastImg.height);
-			}
-			var imgData = frame.getImageData(img.leftPos, img.topPos, img.width, img.height);
-			img.pixels.forEach(function(pixel, i) {
-				if (pixel !== transparency) {
-					imgData.data[i * 4 + 0] = ct[pixel][0];
-					imgData.data[i * 4 + 1] = ct[pixel][1];
-					imgData.data[i * 4 + 2] = ct[pixel][2];
-					imgData.data[i * 4 + 3] = 255;
-				}
-			});
-			frame.putImageData(imgData, img.leftPos, img.topPos);
-			if (!ctx_scaled) {
-				ctx.scale(get_canvas_scale(), get_canvas_scale());
-				ctx_scaled = true;
-			}
-			if (drawWhileLoading) {
-				ctx.drawImage(tmpCanvas, 0, 0);
-				drawWhileLoading = options.auto_play;
-			}
-			lastImg = img;
-		};
-		var player = function() {
-			var i = -1;
-			var iterationCount = 0;
-			/**
-			* Gets the index of the frame "up next".
-			* @returns {number}
-			*/
-			var getNextFrameNo = function() {
-				return (i + (forward ? 1 : -1) + frames.length) % frames.length;
-			};
-			var stepFrame = function(amount) {
-				i = i + amount;
-				putFrame();
-			};
-			var step = function() {
-				var stepping = false;
-				var completeLoop = function() {
-					if (onEndListener !== null) onEndListener(gif);
-					iterationCount++;
-					if (overrideLoopMode !== false || iterationCount < 0) doStep();
-					else {
-						stepping = false;
-						playing = false;
-					}
-				};
-				var doStep = function() {
-					stepping = playing;
-					if (!stepping) return;
-					stepFrame(1);
-					var delay = frames[i].delay * 10;
-					if (!delay) delay = 100;
-					if (getNextFrameNo() === 0) {
-						delay += loopDelay;
-						setTimeout(completeLoop, delay);
-					} else setTimeout(doStep, delay);
-				};
-				return function() {
-					if (!stepping) setTimeout(doStep, 0);
-				};
-			}();
-			var putFrame = function() {
-				var offset;
-				i = parseInt(i, 10);
-				if (i > frames.length - 1) i = 0;
-				if (i < 0) i = 0;
-				offset = frameOffsets[i];
-				tmpCanvas.getContext("2d").putImageData(frames[i].data, offset.x, offset.y);
-				ctx.globalCompositeOperation = "copy";
-				ctx.drawImage(tmpCanvas, 0, 0);
-			};
-			var play = function() {
-				playing = true;
-				step();
-			};
-			var pause = function() {
-				playing = false;
-			};
-			return {
-				init: function() {
-					if (loadError) return;
-					if (!(options.c_w && options.c_h)) ctx.scale(get_canvas_scale(), get_canvas_scale());
-					if (options.auto_play) step();
-					else {
-						i = 0;
-						putFrame();
-					}
-				},
-				step,
-				play,
-				pause,
-				playing,
-				move_relative: stepFrame,
-				current_frame: function() {
-					return i;
-				},
-				length: function() {
-					return frames.length;
-				},
-				move_to: function(frame_idx) {
-					i = frame_idx;
-					putFrame();
-				}
-			};
-		}();
-		var doDecodeProgress = function(draw) {
-			doShowProgress(stream.pos, stream.data.length, draw);
-		};
-		var doNothing = function() {};
-		/**
-		* @param{boolean=} draw Whether to draw progress bar or not; this is not idempotent because of translucency.
-		*                       Note that this means that the text will be unsynchronized with the progress bar on non-frames;
-		*                       but those are typically so small (GCE etc.) that it doesn't really matter. TODO: Do this properly.
-		*/
-		var withProgress = function(fn, draw) {
-			return function(block) {
-				fn(block);
-				doDecodeProgress(draw);
-			};
-		};
-		var handler = {
-			hdr: withProgress(doHdr),
-			gce: withProgress(doGCE),
-			com: withProgress(doNothing),
-			app: { NETSCAPE: withProgress(doNothing) },
-			img: withProgress(doImg, true),
-			eof: function(block) {
-				pushFrame();
-				doDecodeProgress(false);
-				if (!(options.c_w && options.c_h)) {
-					canvas.width = hdr.width * get_canvas_scale();
-					canvas.height = hdr.height * get_canvas_scale();
-				}
-				player.init();
-				loading = false;
-				if (load_callback) load_callback(gif);
-			}
-		};
-		var init = function() {
-			var parent = gif.parentNode;
-			var div = document.createElement("div");
-			canvas = document.createElement("canvas");
-			ctx = canvas.getContext("2d", { willReadFrequently: true });
-			toolbar = document.createElement("div");
-			tmpCanvas = document.createElement("canvas");
-			div.width = canvas.width = gif.width;
-			div.height = canvas.height = gif.height;
-			toolbar.style.minWidth = gif.width + "px";
-			div.className = "jsgif";
-			toolbar.className = "jsgif_toolbar";
-			div.appendChild(canvas);
-			div.appendChild(toolbar);
-			parent.insertBefore(div, gif);
-			parent.removeChild(gif);
-			if (options.c_w && options.c_h) setSizes(options.c_w, options.c_h);
-			initialized = true;
-		};
-		var get_canvas_scale = function() {
-			var scale;
-			if (options.max_width && hdr && hdr.width > options.max_width) scale = options.max_width / hdr.width;
-			else scale = 1;
-			return scale;
-		};
-		var canvas, ctx, toolbar, tmpCanvas;
-		var initialized = false;
-		var load_callback = false;
-		var load_setup = function(callback) {
-			if (loading) return false;
-			if (callback) load_callback = callback;
-			else load_callback = false;
-			loading = true;
-			frames = [];
-			clear();
-			disposalRestoreFromIdx = null;
-			lastDisposalMethod = null;
-			frame = null;
-			lastImg = null;
-			return true;
-		};
-		return {
-			play: player.play,
-			pause: player.pause,
-			move_relative: player.move_relative,
-			move_to: player.move_to,
-			get_playing: function() {
-				return playing;
-			},
-			get_canvas: function() {
-				return canvas;
-			},
-			get_canvas_scale: function() {
-				return get_canvas_scale();
-			},
-			get_loading: function() {
-				return loading;
-			},
-			get_auto_play: function() {
-				return options.auto_play;
-			},
-			get_length: function() {
-				return player.length();
-			},
-			get_current_frame: function() {
-				return player.current_frame();
-			},
-			load_url: function(src, callback) {
-				if (!load_setup(callback)) return;
-				var h = new XMLHttpRequest();
-				h.open("GET", src, true);
-				if ("overrideMimeType" in h) h.overrideMimeType("text/plain; charset=x-user-defined");
-				else if ("responseType" in h) h.responseType = "arraybuffer";
-				else h.setRequestHeader("Accept-Charset", "x-user-defined");
-				h.onloadstart = function() {
-					if (!initialized) init();
-				};
-				h.onload = function(e) {
-					if (this.status != 200) doLoadError("xhr - response");
-					if (!("response" in this)) this.response = new VBArray(this.responseText).toArray().map(String.fromCharCode).join("");
-					var data = this.response;
-					if (data.toString().indexOf("ArrayBuffer") > 0) data = new Uint8Array(data);
-					stream = new Stream(data);
-					setTimeout(doParse, 0);
-				};
-				h.onprogress = function(e) {
-					if (e.lengthComputable) doShowProgress(e.loaded, e.total, true);
-				};
-				h.onerror = function() {
-					doLoadError("xhr");
-				};
-				h.send();
-			},
-			load: function(callback) {
-				this.load_url(gif.getAttribute("rel:animated_src") || gif.src, callback);
-			},
-			load_raw: function(arr, callback) {
-				if (!load_setup(callback)) return;
-				if (!initialized) init();
-				stream = new Stream(arr);
-				setTimeout(doParse, 0);
-			},
-			get_frames: function() {
-				return frames;
-			},
-			set_frame_offset: setFrameOffset
-		};
-	};
-}));
-// src/Utils/Texture.js
-/**
-* Promote RGB glow intensity to opaque alpha on 32-bit additive TGA buffers
-* whose entire alpha channel is 0, while leaving alpha-masked images intact.
-*
-* @param {Uint8ClampedArray|Uint8Array} pixels RGBA byte buffer
-* @return {boolean} True if zero-alpha pixels were promoted
-*/
-function promoteZeroAlphaRgbToAlpha(pixels) {
-	if (!pixels || pixels.length < 4) return false;
-	for (let i = 3; i < pixels.length; i += 4) if (pixels[i] !== 0) return false;
-	for (let i = 0; i < pixels.length; i += 4) if (pixels[i] !== 0 || pixels[i + 1] !== 0 || pixels[i + 2] !== 0) pixels[i + 3] = 255;
-	return true;
-}
-var Texture, procCanvas$3, procCtx$3;
-var init_Texture = __esmMin((() => {
-	init_Targa();
-	init_libgif();
-	Texture = {};
-	procCanvas$3 = document.createElement("canvas");
-	procCtx$3 = procCanvas$3.getContext("2d", { willReadFrequently: true });
-	/**
-	* Texture Constructor
-	*
-	* @param {string|object} data
-	* @param {function} oncomplete callback
-	*/
-	Texture.load = function load(data, oncomplete) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		if (!data) {
-			args.unshift(false);
-			oncomplete.apply(null, args);
-			return;
-		}
-		if (data instanceof ArrayBuffer) {
-			try {
-				const tga = new Targa();
-				tga.load(new Uint8Array(data));
-				args.unshift(true);
-				oncomplete.apply(tga.getCanvas(), args);
-			} catch (e) {
-				console.error(e.message);
-				args.unshift(false);
-				oncomplete.apply(null, args);
-			}
-			return;
-		}
-		const img = new Image();
-		img.decoding = "async";
-		img.src = data;
-		img.onload = function OnLoadClosure() {
-			if (data.match(/^blob:/)) URL.revokeObjectURL(data);
-			const canvas = document.createElement("canvas");
-			const ctx = canvas.getContext("2d", { willReadFrequently: true });
-			canvas.width = this.width;
-			canvas.height = this.height;
-			ctx.drawImage(this, 0, 0, this.width, this.height);
-			Texture.removeMagenta(canvas);
-			args.unshift(true);
-			oncomplete.apply(canvas, args);
-		};
-		img.onerror = function OnErrorClosure() {
-			if (data.match(/^blob:/)) URL.revokeObjectURL(data);
-			args.unshift(false);
-			oncomplete.apply(null, args);
-		};
-	};
-	Texture.processGifToSpriteSheet = function processGifToSpriteSheet(buffer, callback) {
-		const args = Array.prototype.slice.call(arguments, 2);
-		const dummyParent = document.createElement("div");
-		const img = new Image();
-		dummyParent.appendChild(img);
-		img.onload = function() {
-			try {
-				const gif = new SuperGif({
-					gif: img,
-					auto_play: false,
-					vp_w: img.width,
-					vp_h: img.height
-				});
-				gif.load(function() {
-					const frameCount = gif.get_length();
-					const frameWidth = img.width;
-					const frameHeight = img.height;
-					const framesData = gif.get_frames();
-					const frameDelays = [];
-					const fLineCount = Math.ceil(Math.sqrt(frameCount * frameWidth / frameHeight));
-					const spriteSheetWidth = fLineCount * frameWidth;
-					const spriteSheetHeight = Math.ceil(frameCount / fLineCount) * frameHeight;
-					const canvas = document.createElement("canvas");
-					canvas.width = spriteSheetWidth;
-					canvas.height = spriteSheetHeight;
-					const ctx = canvas.getContext("2d", { willReadFrequently: true });
-					for (let i = 0; i < frameCount; i++) {
-						const delay = framesData[i] && framesData[i].delay ? framesData[i].delay : 10;
-						frameDelays.push(delay * 10);
-						gif.move_to(i);
-						const frameCanvas = gif.get_canvas();
-						const row = Math.floor(i / fLineCount);
-						const col = i % fLineCount;
-						ctx.drawImage(frameCanvas, col * frameWidth, row * frameHeight);
-					}
-					Texture.removeMagenta(canvas);
-					canvas.isAnimated = true;
-					canvas.frameDelays = frameDelays;
-					canvas.frameWidth = frameWidth;
-					canvas.frameHeight = frameHeight;
-					canvas.frameCount = frameCount;
-					canvas.framesPerRow = fLineCount;
-					canvas.currentFrame = 0;
-					canvas.lastFrameChange = Date.now();
-					args.unshift(true);
-					callback.apply(canvas, args);
-				});
-			} catch (_e) {
-				args.unshift(false);
-				callback.apply(null, args);
-			}
-		};
-		const blob = new Blob([buffer], { type: "image/gif" });
-		img.src = URL.createObjectURL(blob);
-	};
-	/**
-	* Remove magenta pixels from image
-	*
-	* @param {HTMLElement} canvas
-	*/
-	Texture.removeMagenta = function removeMagenta(canvas) {
-		const w = canvas.width;
-		const h = canvas.height;
-		procCtx$3.clearRect(0, 0, w, h);
-		if (procCanvas$3.width !== w || procCanvas$3.height !== h) {
-			procCanvas$3.width = w;
-			procCanvas$3.height = h;
-		}
-		procCtx$3.drawImage(canvas, 0, 0);
-		const imageData = procCtx$3.getImageData(0, 0, w, h);
-		const data = imageData.data;
-		for (let i = 0; i < data.length; i += 4) if (data[i] >= 248 && data[i + 1] < 8 && data[i + 2] >= 248) data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-		canvas.getContext("2d").putImageData(imageData, 0, 0);
-	};
-	/**
-	* A world texture's pixels as the client keeps them (TextureCache::Create, CTextureDX12::UploadCopy): a texture
-	* with an alpha channel (TGA, PNG) in A4R4G4B4, any other in A1R5G5B5. Each channel loses its low bits and the
-	* shader reads it back with the bits repeated (5 bits: v << 3 | v >> 2; 4 bits: v * 17). The pixels whose packed
-	* colour is magenta (0x7C1F, 0xF0F) are cleared.
-	*
-	* @param {Uint8ClampedArray|Uint8Array} data RGBA pixels, changed in place
-	* @param {boolean} alpha A4R4G4B4
-	*/
-	Texture.quantize16 = function quantize16(data, alpha) {
-		const n = data.length;
-		if (alpha) {
-			for (let i = 0; i < n; i += 4) {
-				const r = data[i] >> 4;
-				const g = data[i + 1] >> 4;
-				const b = data[i + 2] >> 4;
-				if (r === 15 && g === 0 && b === 15) {
-					data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-					continue;
-				}
-				data[i] = r * 17;
-				data[i + 1] = g * 17;
-				data[i + 2] = b * 17;
-				data[i + 3] = (data[i + 3] >> 4) * 17;
-			}
-			return;
-		}
-		for (let i = 0; i < n; i += 4) {
-			const r = data[i] >> 3;
-			const g = data[i + 1] >> 3;
-			const b = data[i + 2] >> 3;
-			if (r === 31 && g === 0 && b === 31) {
-				data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0;
-				continue;
-			}
-			data[i] = r << 3 | r >> 2;
-			data[i + 1] = g << 3 | g >> 2;
-			data[i + 2] = b << 3 | b >> 2;
-			data[i + 3] = data[i + 3] & 128 ? 255 : 0;
-		}
-	};
-	/**
-	* Texture.quantize16 on a canvas
-	*
-	* @param {HTMLCanvasElement} canvas
-	* @param {boolean} alpha A4R4G4B4
-	*/
-	Texture.toClientFormat = function toClientFormat(canvas, alpha) {
-		const ctx = canvas.getContext("2d", { willReadFrequently: true });
-		const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-		Texture.quantize16(imageData.data, alpha);
-		ctx.putImageData(imageData, 0, 0);
-	};
-	/**
-	* Load a texture with explicit decoding options (opt-in extensions over Texture.load).
-	*
-	* @param {string|ArrayBuffer} data
-	* @param {object} options
-	* @param {function} oncomplete callback(success) with `this` bound to CanvasElement on success
-	*/
-	Texture.loadWithOptions = function loadWithOptions(data, options, oncomplete) {
-		if (options && options.preserveZeroAlphaRgb && data instanceof ArrayBuffer) {
-			try {
-				const tga = new Targa();
-				tga.load(new Uint8Array(data));
-				const canvas = document.createElement("canvas");
-				canvas.width = tga.header.width;
-				canvas.height = tga.header.height;
-				const ctx = canvas.getContext("2d", { willReadFrequently: true });
-				const imageData = tga.getImageData(ctx.createImageData(canvas.width, canvas.height));
-				promoteZeroAlphaRgbToAlpha(imageData.data);
-				ctx.putImageData(imageData, 0, 0);
-				oncomplete.call(canvas, true);
-			} catch (e) {
-				console.error(e.message);
-				oncomplete.call(null, false);
-			}
-			return;
-		}
-		Texture.load(data, oncomplete);
-	};
 }));
 // src/Utils/WebGL.js
 /**
@@ -266426,7 +266434,7 @@ function loadTexture$7(name, onSize) {
 	}
 	if (!name || _textures$7.has(name) || _images$2.has(name)) return name;
 	if (!_gl$1) {
-		_deferred.add(name);
+		_deferred$1.add(name);
 		return name;
 	}
 	const gl = _gl$1;
@@ -266502,8 +266510,8 @@ function initQueue(gl) {
 	_program$29 = WebGL_default.createShaderProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER);
 	_buffer$17 = gl.createBuffer();
 	_blend = GL_BLEND(gl);
-	const deferred = [..._deferred];
-	_deferred.clear();
+	const deferred = [..._deferred$1];
+	_deferred$1.clear();
 	deferred.forEach((name) => loadTexture$7(name));
 	for (const name of _images$2.keys()) if (!_textures$7.get(name)) uploadImage(name);
 }
@@ -266812,45 +266820,87 @@ function drawQueue(gl, queue, mode) {
 		gl.bindSampler(0, _wrapSampler);
 	}
 	gl.uniform1i(uniform.uAlphaLess, !!mode.less);
-	const blendOf = (entry) => {
-		if (mode.nearAlpha && entry.depth >= .99) return [gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA];
-		if (mode.custom) return [_blend[entry.sourceBlend] ?? gl.SRC_ALPHA, _blend[entry.destinationBlend] ?? gl.ONE_MINUS_SRC_ALPHA];
-		return [mode.src, mode.dst];
-	};
-	const writeOf = (entry) => mode.perCommandWrite ? writesDepth(entry) : !!mode.write;
-	const refOf = (entry) => mode.perCommandRef && writesDepth(entry) ? 1 : mode.ref || 1;
-	let run = [];
-	let runKey = null;
-	const drawRun = () => {
-		if (!run.length) return;
-		const first = run[0];
-		const texture = _textures$7.get(first.texture);
-		if (texture) {
-			const data = new Float32Array(run.length * 10 * 3);
-			run.forEach((entry, i) => data.set(entry.data, i * 10 * 3));
-			gl.bindTexture(gl.TEXTURE_2D, texture);
-			const [src, dst] = blendOf(first);
-			gl.blendFunc(src, dst);
-			gl.depthMask(writeOf(first));
-			gl.uniform1f(uniform.uAlphaRef, refOf(first));
-			gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW);
-			gl.drawArrays(gl.TRIANGLES, 0, run.length * 3);
-		}
-		run = [];
-	};
-	for (const entry of entries) {
-		const key = `${entry.texture}|${blendOf(entry).join(",")}|${writeOf(entry)}|${refOf(entry)}`;
-		if (key !== runKey) {
-			drawRun();
-			runKey = key;
-		}
-		run.push(entry);
+	const entryFloats = 30;
+	const neededFloats = entries.length * entryFloats;
+	if (_drawBuf.length < neededFloats) {
+		let nextLen = _drawBuf.length || entryFloats * 256;
+		while (nextLen < neededFloats) nextLen *= 2;
+		_drawBuf = new Float32Array(nextLen);
 	}
-	drawRun();
+	let runCount = 0;
+	let vertexOffset = 0;
+	let floatOffset = 0;
+	let curRun = null;
+	const useNearAlpha = !!mode.nearAlpha;
+	const useCustom = !!mode.custom;
+	const perCommandWrite = !!mode.perCommandWrite;
+	const fixedWrite = !!mode.write;
+	const perCommandRef = !!mode.perCommandRef;
+	const fixedRef = mode.ref || 1;
+	const modeSrc = mode.src;
+	const modeDst = mode.dst;
+	for (let i = 0; i < entries.length; ++i) {
+		const entry = entries[i];
+		const texture = _textures$7.get(entry.texture);
+		if (!texture) continue;
+		let src, dst;
+		if (useNearAlpha && entry.depth >= .99) {
+			src = gl.SRC_ALPHA;
+			dst = gl.ONE_MINUS_SRC_ALPHA;
+		} else if (useCustom) {
+			src = _blend[entry.sourceBlend] ?? gl.SRC_ALPHA;
+			dst = _blend[entry.destinationBlend] ?? gl.ONE_MINUS_SRC_ALPHA;
+		} else {
+			src = modeSrc;
+			dst = modeDst;
+		}
+		const write = perCommandWrite ? writesDepth(entry) : fixedWrite;
+		const ref = perCommandRef && writesDepth(entry) ? 1 : fixedRef;
+		_drawBuf.set(entry.data, floatOffset);
+		floatOffset += entryFloats;
+		if (!curRun || curRun.texture !== texture || curRun.src !== src || curRun.dst !== dst || curRun.write !== write || curRun.ref !== ref) {
+			curRun = _drawRuns[runCount] || (_drawRuns[runCount] = {
+				texture: null,
+				src: 0,
+				dst: 0,
+				write: false,
+				ref: 1,
+				first: 0,
+				count: 0
+			});
+			runCount++;
+			curRun.texture = texture;
+			curRun.src = src;
+			curRun.dst = dst;
+			curRun.write = write;
+			curRun.ref = ref;
+			curRun.first = vertexOffset;
+			curRun.count = 0;
+		}
+		curRun.count += 3;
+		vertexOffset += 3;
+	}
+	if (runCount > 0) {
+		gl.bufferData(gl.ARRAY_BUFFER, _drawBuf.subarray(0, floatOffset), gl.STREAM_DRAW);
+		let lastTex = null;
+		let lastSrc = -1;
+		let lastDst = -1;
+		let lastWrite = null;
+		let lastRef = -1;
+		for (let r = 0; r < runCount; ++r) {
+			const run = _drawRuns[r];
+			if (run.texture !== lastTex) gl.bindTexture(gl.TEXTURE_2D, lastTex = run.texture);
+			if (run.src !== lastSrc || run.dst !== lastDst) gl.blendFunc(lastSrc = run.src, lastDst = run.dst);
+			if (run.write !== lastWrite) gl.depthMask(lastWrite = run.write);
+			if (run.ref !== lastRef) gl.uniform1f(uniform.uAlphaRef, lastRef = run.ref);
+			gl.drawArrays(gl.TRIANGLES, run.first, run.count);
+			run.texture = null;
+		}
+	}
 	if (mode.wrap && gl.bindSampler) gl.bindSampler(0, null);
 	if (!mode.keep) queue.clear();
 }
-var VERTEX_SHADER, FRAGMENT_SHADER, Queue, LIGHTMAP_STRIDE, _auxiliary, _queues, WHITE_TEXTURE, _textures$7, _sizes, _sizeWaiters, _gl$1, _generation$3, _deferred, _images$2, _program$29, _buffer$17, _wrapSampler, _clampSampler, GL_BLEND, _blend, OUTLINE_COLOR;
+var VERTEX_SHADER, FRAGMENT_SHADER, MAX_ENTRY_POOL, _entryPool, _drawBuf, _drawRuns, Queue, LIGHTMAP_STRIDE, _auxiliary, _queues, WHITE_TEXTURE, _textures$7, _sizes, _sizeWaiters, _gl$1, _generation$3, _deferred$1, _images$2, _program$29, _buffer$17, _wrapSampler, _clampSampler, GL_BLEND, _blend, OUTLINE_COLOR;
 var init_PrimRenderQueue = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -266933,6 +266983,10 @@ void main(void) {
 		fragColor.rgb   = mix(fragColor.rgb, uFogColor, fogFactor);
 	}
 }`;
+	MAX_ENTRY_POOL = 4096;
+	_entryPool = [];
+	_drawBuf = /* @__PURE__ */ new Float32Array(7680);
+	_drawRuns = [];
 	Queue = class {
 		constructor() {
 			this.entries = [];
@@ -266943,7 +266997,15 @@ void main(void) {
 		* @param {Array<object>} [v] its three vertices (default triangle.vertices)
 		*/
 		push(triangle, depth, v = triangle.vertices) {
-			const data = /* @__PURE__ */ new Float32Array(30);
+			const entry = _entryPool.length ? _entryPool.pop() : {
+				data: /* @__PURE__ */ new Float32Array(30),
+				texture: null,
+				sourceBlend: 0,
+				destinationBlend: 0,
+				depthFlags: 1,
+				depth: 0
+			};
+			const data = entry.data;
 			for (let i = 0; i < 3; ++i) {
 				const o = i * 10;
 				const color = v[i].diffuse >>> 0;
@@ -266958,17 +267020,20 @@ void main(void) {
 				data[o + 8] = (color & 255) / 255;
 				data[o + 9] = (color >>> 24 & 255) / 255;
 			}
-			this.entries.push({
-				data,
-				texture: typeof triangle.texture === "object" ? triangle.texture.name : triangle.texture,
-				sourceBlend: triangle.sourceBlend,
-				destinationBlend: triangle.destinationBlend,
-				depthFlags: triangle.depthFlags === void 0 ? 1 : triangle.depthFlags,
-				depth
-			});
+			entry.texture = typeof triangle.texture === "object" ? triangle.texture.name : triangle.texture;
+			entry.sourceBlend = triangle.sourceBlend;
+			entry.destinationBlend = triangle.destinationBlend;
+			entry.depthFlags = triangle.depthFlags === void 0 ? 1 : triangle.depthFlags;
+			entry.depth = depth;
+			this.entries.push(entry);
 		}
 		clear() {
-			this.entries.length = 0;
+			const entries = this.entries;
+			for (let i = 0; i < entries.length && _entryPool.length < MAX_ENTRY_POOL; ++i) {
+				entries[i].texture = null;
+				_entryPool.push(entries[i]);
+			}
+			entries.length = 0;
 		}
 	};
 	LIGHTMAP_STRIDE = 12;
@@ -266994,7 +267059,7 @@ void main(void) {
 	_sizeWaiters = /* @__PURE__ */ new Map();
 	_gl$1 = null;
 	_generation$3 = 0;
-	_deferred = /* @__PURE__ */ new Set();
+	_deferred$1 = /* @__PURE__ */ new Set();
 	_images$2 = /* @__PURE__ */ new Map([[WHITE_TEXTURE, {
 		width: 1,
 		height: 1,
@@ -337165,7 +337230,7 @@ var init_ClientEffectRenderer = __esmMin((() => {
 	init_AllClientEffects();
 	init_RagEffectRenderer();
 	init_PrimRenderQueue();
-	MAX_CATCH_UP$3 = 30;
+	MAX_CATCH_UP$3 = 4;
 	_ticked = /* @__PURE__ */ new Set();
 	ClientEffectRenderer = class {
 		/**
@@ -342366,6 +342431,24 @@ var init_Footprints = __esmMin((() => {
 	MAX_CATCH_UP$1 = 30;
 }));
 // src/Renderer/Entity/EntityComposer.js
+/**
+* Decide whether CPU 2D-canvas layer compositing should run for this entity.
+* When WebGL2 SpriteBatch + SpriteAtlas is active, drawing layers directly on
+* the GPU uses the client's per-layer depth slope and two-pass alpha queue
+* without CPU canvas rebuilds, per-frame texImage2D uploads, or batch breaks.
+*
+* @param {object} entity
+* @returns {boolean}
+*/
+function shouldCompose(entity) {
+	if (!SpriteRenderer.gl || SpriteRenderer.is2D) return false;
+	if (SpriteBatch.active) {
+		const mode = Configs.get("entityComposer", false);
+		if (!mode) return false;
+		if (mode === "translucent") return !!(entity && (entity.effectColor && entity.effectColor[3] < 1 || entity.remove_tick));
+	}
+	return true;
+}
 function capture(entity, frame, palette, offset) {
 	if (!active || !frame || frame.width <= 0 || frame.height <= 0) return false;
 	const width = Math.abs(SpriteRenderer.size[0]);
@@ -342438,22 +342521,27 @@ function useEntry(entry) {
 	};
 	SpriteRenderer.render(false);
 }
-var STALE_MS, MAX_TEXTURES, cache$1, canvasCache, pendingDeletion, active, cacheGL, EntityComposer;
+var STALE_MS, MAX_TEXTURES, cache$1, canvasCache, pendingDeletion, _deferred, _inEntity, active, cacheGL, EntityComposer;
 var init_EntityComposer = __esmMin((() => {
 	init_SpriteRenderer();
 	init_SpriteBatch();
 	init_Graphics();
+	init_Configs();
 	init_PerfProbe();
 	STALE_MS = 2e3;
 	MAX_TEXTURES = 512;
 	cache$1 = /* @__PURE__ */ new Map();
 	canvasCache = /* @__PURE__ */ new WeakMap();
 	pendingDeletion = [];
+	_deferred = [];
+	_inEntity = false;
 	active = null;
 	cacheGL = null;
 	EntityComposer = class EntityComposer {
 		static begin(entity) {
-			active = SpriteRenderer.gl && !SpriteRenderer.is2D ? {
+			_inEntity = true;
+			_deferred.length = 0;
+			active = shouldCompose(entity) ? {
 				entity,
 				layers: []
 			} : null;
@@ -342474,22 +342562,25 @@ var init_EntityComposer = __esmMin((() => {
 			return capture(entity, frame, palette, offset);
 		}
 		/**
-		* Draw something after this entity's composite, as the client's sprite passes drawn over the sprite
-		* (an additive outline): now when nothing is being composed
+		* Draw something after this entity's layers/composite, as the client's sprite passes drawn over the sprite
+		* (an additive outline): now when outside begin()/end()
 		*
 		* @param {function} callback
 		*/
 		static defer(callback) {
-			if (!active) {
+			if (!_inEntity && !active) {
 				callback();
 				return;
 			}
-			(active.after || (active.after = [])).push(callback);
+			_deferred.push(callback);
 		}
 		static end() {
-			const after = active && active.after;
-			EntityComposer.compose();
-			if (after) for (const callback of after) callback();
+			_inEntity = false;
+			if (active) EntityComposer.compose();
+			if (_deferred.length) {
+				const callbacks = _deferred.splice(0);
+				for (let i = 0; i < callbacks.length; ++i) callbacks[i]();
+			}
 		}
 		static compose() {
 			const work = active;
@@ -342590,6 +342681,10 @@ var init_EntityComposer = __esmMin((() => {
 		* @param {WebGLRenderingContext} gl
 		*/
 		static endFrame(gl) {
+			if (!pendingDeletion.length && !cache$1.size) {
+				if (PerfProbe.enabled) PerfProbe.set(PerfProbe.COUNTER.COMPOSER_CACHE_SIZE, 0);
+				return;
+			}
 			for (const entry of pendingDeletion) releaseEntry(entry, gl);
 			pendingDeletion.length = 0;
 			let evicted = 0;
@@ -342634,6 +342729,9 @@ var init_EntityComposer = __esmMin((() => {
 		static reset() {
 			cache$1.clear();
 			pendingDeletion.length = 0;
+			_deferred.length = 0;
+			_inEntity = false;
+			active = null;
 			cacheGL = null;
 		}
 	};
@@ -343765,6 +343863,7 @@ var init_EntityRender = __esmMin((() => {
 	init_Client();
 	init_StatusState();
 	init_SpriteRenderer();
+	init_MouseEventHandler();
 	init_Ground$1();
 	init_Altitude$1();
 	init_DBManager();
@@ -343916,8 +344015,8 @@ var init_EntityRender = __esmMin((() => {
 			let tmp;
 			const fx = entity.xSize / 175;
 			const fy = entity.ySize / 175;
-			size[0] = window.innerWidth * .5;
-			size[1] = window.innerHeight * .5;
+			size[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			size[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			const rect = entity.boundingRect;
 			const minSize = entity.objecttype === entity.constructor.TYPE_ITEM ? 30 : 60;
 			const gr2Model = entity.gr2Model;
@@ -344203,17 +344302,24 @@ var init_EntityRender = __esmMin((() => {
 			const isOVERTHRUST = entity.getOpt3(StatusState_default.Status.OVERTHRUST);
 			const isEXPLOSIONSPIRITS = entity.getOpt3(StatusState_default.Status.EXPLOSIONSPIRITS);
 			const isBERSERK = entity.getOpt3(StatusState_default.Status.BERSERK);
-			const renderSecondary = () => renderSecondBody(entity, layers, spr, pal, files, type, _position, {
-				enableHalo: entity.getOpt3(StatusState_default.Status.ASSUMPTIO) || !!entity._enableHalo,
-				enableTrail: isENERGYCOAT || isBUNSIN || isQUICKEN || isOVERTHRUST || isEXPLOSIONSPIRITS || isBERSERK || !!entity._fastMoveTrail || !!entity._enableTrail,
-				blurType: isBUNSIN ? 5 : entity._blurType || 1
-			});
-			if (EntityComposer.active) EntityComposer.suspend(renderSecondary);
-			else renderSecondary();
+			const enableHalo = entity.getOpt3(StatusState_default.Status.ASSUMPTIO) || !!entity._enableHalo;
+			const enableTrail = isENERGYCOAT || isBUNSIN || isQUICKEN || isOVERTHRUST || isEXPLOSIONSPIRITS || isBERSERK || !!entity._fastMoveTrail || !!entity._enableTrail;
+			if (enableHalo || enableTrail) {
+				const blurType = isBUNSIN ? 5 : entity._blurType || 1;
+				if (EntityComposer.active) EntityComposer.suspend(() => renderSecondBody(entity, layers, spr, pal, files, type, _position, {
+					enableHalo,
+					enableTrail,
+					blurType
+				}));
+				else renderSecondBody(entity, layers, spr, pal, files, type, _position, {
+					enableHalo,
+					enableTrail,
+					blurType
+				});
+			}
 			if (type !== "shadow" && type !== "cartshadow" && entity._splitImageAge >= 0) {
-				const renderMarks = () => renderCasterMarks(entity, layers, spr, pal, files, _position);
-				if (EntityComposer.active) EntityComposer.suspend(renderMarks);
-				else renderMarks();
+				if (EntityComposer.active) EntityComposer.suspend(() => renderCasterMarks(entity, layers, spr, pal, files, _position));
+				else renderCasterMarks(entity, layers, spr, pal, files, _position);
 			}
 			const isPc = entity.objecttype === entity.constructor.TYPE_PC;
 			const flagged = type !== "shadow" && type !== "cartshadow" && (!isPc || type === "body" || type === "head");
@@ -344229,16 +344335,15 @@ var init_EntityRender = __esmMin((() => {
 			if (outline && (type === "body" || type === "head")) {
 				const form = !!(entity._active_monster_transform || entity._monster_transform || entity._job_transform);
 				if (form && type === "body" || !form && (actorFlags & 196608) === 0) {
-					const drawOutline = () => renderOutline(entity, layers, spr, pal, files, _position, outline, form);
-					if (EntityComposer.active) EntityComposer.suspend(drawOutline);
-					else drawOutline();
+					if (EntityComposer.active) EntityComposer.suspend(() => renderOutline(entity, layers, spr, pal, files, _position, outline, form));
+					else renderOutline(entity, layers, spr, pal, files, _position, outline, form);
 				}
 			}
-			const renderLayers = () => {
-				for (let i = 0, count = layers.length; i < count; ++i) entity.renderLayer(layers[i], spr, pal, files.size, _position, type, isBlendModeOne || addedBody);
-			};
-			if (addedBody && EntityComposer.active) EntityComposer.suspend(renderLayers);
-			else renderLayers();
+			const blendOne = isBlendModeOne || addedBody;
+			if (addedBody && EntityComposer.active) EntityComposer.suspend(() => {
+				for (let i = 0, count = layers.length; i < count; ++i) entity.renderLayer(layers[i], spr, pal, files.size, _position, type, blendOne);
+			});
+			else for (let i = 0, count = layers.length; i < count; ++i) entity.renderLayer(layers[i], spr, pal, files.size, _position, type, blendOne);
 			if (pulseGlow) {
 				const copies = layers.map((layer) => ({
 					...layer,
@@ -433764,6 +433869,7 @@ var vec4$6, _pos$6, _size$6, Cast;
 var init_EntityCast = __esmMin((() => {
 	init_gl_matrix();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	vec4$6 = gl_matrix_default.vec4;
 	_pos$6 = /* @__PURE__ */ new Float32Array(4);
 	_size$6 = /* @__PURE__ */ new Float32Array(2);
@@ -433775,13 +433881,32 @@ var init_EntityCast = __esmMin((() => {
 			this.display = false;
 			this.color = "#00FF00";
 			this.onComplete = null;
-			this.canvas = document.createElement("canvas");
-			this.canvas.className = "entity-cast";
-			this.ctx = this.canvas.getContext("2d");
-			this.canvas.style.position = "absolute";
-			this.canvas.style.zIndex = 1;
-			this.canvas.width = 60;
-			this.canvas.height = 6;
+			this._canvas = null;
+			this._ctx = null;
+			this._lastX = NaN;
+			this._lastY = NaN;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const canvas = document.createElement("canvas");
+				canvas.className = "entity-cast";
+				canvas.style.position = "absolute";
+				canvas.style.top = "0px";
+				canvas.style.left = "0px";
+				canvas.style.zIndex = 1;
+				canvas.width = 60;
+				canvas.height = 6;
+				this._canvas = canvas;
+				this._ctx = canvas.getContext("2d");
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
+		}
+		get ctx() {
+			this._ensureCanvas();
+			return this._ctx;
 		}
 		/**
 		* Set a progressbar
@@ -433800,7 +433925,9 @@ var init_EntityCast = __esmMin((() => {
 		remove() {
 			this.percent = -1;
 			this.display = false;
-			this.canvas.remove();
+			this._lastX = NaN;
+			this._lastY = NaN;
+			if (this._canvas) this._canvas.remove();
 		}
 		/**
 		* Clean up memory
@@ -433831,7 +433958,7 @@ var init_EntityCast = __esmMin((() => {
 		* @param {mat4} matrix
 		*/
 		render(matrix) {
-			const canvas = this.canvas;
+			const canvas = this._ensureCanvas();
 			const percent = +((Date.now() - this.tick) / this.delay).toFixed(2);
 			if (percent >= 1) {
 				this.remove();
@@ -433849,14 +433976,19 @@ var init_EntityCast = __esmMin((() => {
 			_pos$6[1] = 90 / 35;
 			_pos$6[2] = 0;
 			_pos$6[3] = 1;
-			_size$6[0] = window.innerWidth / 2;
-			_size$6[1] = window.innerHeight / 2;
+			_size$6[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			_size$6[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			vec4$6.transformMat4(_pos$6, _pos$6, matrix);
 			const z = _pos$6[3] === 0 ? 1 : 1 / _pos$6[3];
-			_pos$6[0] = _size$6[0] + Math.round(_size$6[0] * (_pos$6[0] * z));
-			_pos$6[1] = _size$6[1] - Math.round(_size$6[1] * (_pos$6[1] * z));
-			canvas.style.top = (_pos$6[1] | 0) + "px";
-			canvas.style.left = (_pos$6[0] - canvas.width / 2 | 0) + "px";
+			const px = _size$6[0] + Math.round(_size$6[0] * (_pos$6[0] * z));
+			const py = _size$6[1] - Math.round(_size$6[1] * (_pos$6[1] * z));
+			const x = px - canvas.width / 2 | 0;
+			const y = py | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 			EntityOverlay.append(canvas);
 		}
 	};
@@ -433874,6 +434006,7 @@ var init_EntityLife = __esmMin((() => {
 	init_gl_matrix();
 	init_JobClassification();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	vec4$5 = gl_matrix_default.vec4;
 	_pos$5 = /* @__PURE__ */ new Float32Array(4);
 	_size$5 = /* @__PURE__ */ new Float32Array(2);
@@ -433886,21 +434019,42 @@ var init_EntityLife = __esmMin((() => {
 			this.sp_max = -1;
 			this.ap_max = -1;
 			this.display = false;
-			this.canvas = document.createElement("canvas");
-			this.canvas.className = "entity-life";
-			this.ctx = this.canvas.getContext("2d");
-			this.canvas.style.position = "absolute";
-			this.canvas.style.zIndex = 1;
+			this._canvas = null;
+			this._ctx = null;
 			this.entity = null;
 			this.hunger = -1;
 			this.hunger_max = -1;
+			this._lastX = NaN;
+			this._lastY = NaN;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const canvas = document.createElement("canvas");
+				canvas.className = "entity-life";
+				canvas.style.position = "absolute";
+				canvas.style.top = "0px";
+				canvas.style.left = "0px";
+				canvas.style.zIndex = 1;
+				this._canvas = canvas;
+				this._ctx = canvas.getContext("2d");
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
+		}
+		get ctx() {
+			this._ensureCanvas();
+			return this._ctx;
 		}
 		/**
 		* Remove Life GUI
 		*/
 		remove() {
 			this.display = false;
-			this.canvas.remove();
+			this._lastX = NaN;
+			this._lastY = NaN;
+			if (this._canvas) this._canvas.remove();
 		}
 		/**
 		* Clean Up Life
@@ -433967,23 +434121,29 @@ var init_EntityLife = __esmMin((() => {
 		* @param {mat4} matrix
 		*/
 		render(matrix) {
-			const canvas = this.canvas;
+			const canvas = this._ensureCanvas();
 			_pos$5[0] = 0;
 			_pos$5[1] = 0;
 			_pos$5[2] = 0;
 			_pos$5[3] = 1;
-			_size$5[0] = window.innerWidth / 2;
-			_size$5[1] = window.innerHeight / 2;
+			const vw = Mouse.screen.width || window.innerWidth;
+			const rows = Mouse.screen.height || window.innerHeight;
+			_size$5[0] = vw * .5;
+			_size$5[1] = rows * .5;
 			vec4$5.transformMat4(_pos$5, _pos$5, matrix);
 			const z = _pos$5[3] === 0 ? 1 : 1 / _pos$5[3];
-			_pos$5[0] = Math.trunc(_size$5[0] + _size$5[0] * (_pos$5[0] * z));
-			_pos$5[1] = Math.trunc(_size$5[1] - _size$5[1] * (_pos$5[1] * z));
-			const rows = window.innerHeight;
+			const px = Math.trunc(_size$5[0] + _size$5[0] * (_pos$5[0] * z));
+			let py = Math.trunc(_size$5[1] - _size$5[1] * (_pos$5[1] * z));
 			const distanceScale = _size$5[1] / Math.tan(7.5 * Math.PI / 180) * (z / 5 / 7) / (rows * 1.34 / 768);
-			_pos$5[1] = Math.trunc(Math.trunc(rows * 12 / 480) * distanceScale + _pos$5[1]);
-			if (window.VerticalFlip && window.VerticalFlip.isActive()) _pos$5[1] = window.innerHeight - _pos$5[1];
-			canvas.style.top = (_pos$5[1] | 0) + "px";
-			canvas.style.left = (_pos$5[0] - canvas.width / 2 | 0) + "px";
+			py = Math.trunc(Math.trunc(rows * 12 / 480) * distanceScale + py);
+			if (window.VerticalFlip && window.VerticalFlip.isActive()) py = rows - py;
+			const x = px - canvas.width / 2 | 0;
+			const y = py | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 			EntityOverlay.append(canvas);
 		}
 	};
@@ -434000,10 +434160,14 @@ function multiShadow(ctx, text, x, y, offsetX, offsetY, blur) {
 	ctx.fillText(text, x, y);
 }
 function cssColor(color) {
+	const cached = _colorCache.get(color);
+	if (cached) return cached;
 	_colorCtx.clearRect(0, 0, 1, 1);
 	_colorCtx.fillStyle = color;
 	_colorCtx.fillRect(0, 0, 1, 1);
-	return _colorCtx.getImageData(0, 0, 1, 1).data;
+	const rgba = new Uint8ClampedArray(_colorCtx.getImageData(0, 0, 1, 1).data);
+	_colorCache.set(color, rgba);
+	return rgba;
 }
 /**
 * @param {string} text
@@ -434064,11 +434228,12 @@ function drawCrispOutlinedText(ctx, text, x, y, color, outline) {
 function Init$6() {
 	this.display = new Display();
 }
-var vec4$4, _pos$4, _size$4, dpr, procCanvas, procCtx, CRISP_THRESHOLD, _crispCanvas, _crispCtx, _colorCtx, _segmenter, _isUglyShadow, Display;
+var vec4$4, _pos$4, _size$4, dpr, procCanvas, procCtx, CRISP_THRESHOLD, _crispCanvas, _crispCtx, _colorCtx, _colorCache, _segmenter, _isUglyShadow, Display;
 var init_EntityDisplay = __esmMin((() => {
 	init_gl_matrix();
 	init_Map();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	init_Configs();
 	vec4$4 = gl_matrix_default.vec4;
 	_pos$4 = /* @__PURE__ */ new Float32Array(4);
@@ -434086,6 +434251,7 @@ var init_EntityDisplay = __esmMin((() => {
 	_crispCanvas = document.createElement("canvas");
 	_crispCtx = _crispCanvas.getContext("2d", { willReadFrequently: true });
 	_colorCtx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+	_colorCache = /* @__PURE__ */ new Map();
 	_segmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter(void 0, { granularity: "grapheme" }) : null;
 	_isUglyShadow = (function isUglyGPUShadow() {
 		const fontSize = 12 * dpr;
@@ -434137,11 +434303,34 @@ var init_EntityDisplay = __esmMin((() => {
 			this.gifEmblem = null;
 			this.emblemY = 0;
 			this.display = false;
-			this.canvas = document.createElement("canvas");
-			this.canvas.className = "entity-display";
-			this.ctx = this.canvas.getContext("2d");
-			this.canvas.style.position = "absolute";
-			this.canvas.style.zIndex = 1;
+			this._canvas = null;
+			this._ctx = null;
+			this._dirty = false;
+			this._pendingStyle = this.STYLE.DEFAULT;
+			this._lastX = NaN;
+			this._lastY = NaN;
+			this._lastW = 0;
+			this._lastH = 0;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const canvas = document.createElement("canvas");
+				canvas.className = "entity-display";
+				canvas.style.position = "absolute";
+				canvas.style.top = "0px";
+				canvas.style.left = "0px";
+				canvas.style.zIndex = 1;
+				this._canvas = canvas;
+				this._ctx = canvas.getContext("2d");
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
+		}
+		get ctx() {
+			this._ensureCanvas();
+			return this._ctx;
 		}
 		/**
 		* Set emblem image and optional animated canvas (GIF)
@@ -434157,13 +434346,16 @@ var init_EntityDisplay = __esmMin((() => {
 		*/
 		add() {
 			this.display = true;
+			if (this._dirty) this._redraw(this._pendingStyle);
 		}
 		/**
 		* Remove GUI from html
 		*/
 		remove() {
-			this.canvas.remove();
+			if (this._canvas) this._canvas.remove();
 			this.display = false;
+			this._lastX = NaN;
+			this._lastY = NaN;
 		}
 		/**
 		* Clean it (remove informations)
@@ -434172,12 +434364,27 @@ var init_EntityDisplay = __esmMin((() => {
 			this.remove();
 		}
 		/**
-		* Update the display
-		* @param {string} color
+		* Update the display (deferred when not visible to avoid rasterizing off-hover nameplates)
+		* @param {number} style
 		* @see docs/reference/guild/nameplate-emblem.md
 		*/
 		update(style) {
 			style = style || this.STYLE.DEFAULT;
+			this._pendingStyle = style;
+			if (!this.display) {
+				this._dirty = true;
+				return;
+			}
+			this._redraw(style);
+		}
+		/**
+		* Rasterize the nameplate onto its canvas
+		* @param {number} style
+		*/
+		_redraw(style) {
+			this._dirty = false;
+			style = style || this.STYLE.DEFAULT;
+			this._ensureCanvas();
 			const lines = new Array(2);
 			const fontSize = 12 * dpr;
 			const ctx = this.ctx;
@@ -434259,6 +434466,8 @@ var init_EntityDisplay = __esmMin((() => {
 		* @see docs/reference/guild/nameplate-emblem.md
 		*/
 		render(matrix) {
+			if (this._dirty) this._redraw(this._pendingStyle);
+			const canvas = this._ensureCanvas();
 			if (this.gifEmblem) {
 				const now = Date.now();
 				const currentFrameIndex = this.gifEmblem.currentFrame || 0;
@@ -434272,28 +434481,38 @@ var init_EntityDisplay = __esmMin((() => {
 					this.gifEmblem.currentFrame = (this.gifEmblem.currentFrame + 1) % total;
 					const col = this.gifEmblem.currentFrame % fpr;
 					const row = Math.floor(this.gifEmblem.currentFrame / fpr);
-					this.ctx.save();
-					this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-					this.ctx.clearRect(0, this.emblemY, 24 * dpr, 24 * dpr);
-					this.ctx.restore();
-					this.ctx.drawImage(this.gifEmblem, col * fw, row * fh, fw, fh, 0, this.emblemY, 24 * dpr, 24 * dpr);
+					this._ctx.save();
+					this._ctx.setTransform(1, 0, 0, 1, 0, 0);
+					this._ctx.clearRect(0, this.emblemY, 24 * dpr, 24 * dpr);
+					this._ctx.restore();
+					this._ctx.drawImage(this.gifEmblem, col * fw, row * fh, fw, fh, 0, this.emblemY, 24 * dpr, 24 * dpr);
 				}
 			}
-			const canvas = this.canvas;
 			_pos$4[0] = 0;
 			_pos$4[1] = -.5;
 			_pos$4[2] = 0;
 			_pos$4[3] = 1;
-			_size$4[0] = window.innerWidth / 2;
-			_size$4[1] = window.innerHeight / 2;
+			_size$4[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			_size$4[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			vec4$4.transformMat4(_pos$4, _pos$4, matrix);
 			const z = _pos$4[3] === 0 ? 1 : 1 / _pos$4[3];
-			_pos$4[0] = _size$4[0] + Math.round(_size$4[0] * (_pos$4[0] * z));
-			_pos$4[1] = _size$4[1] - Math.round(_size$4[1] * (_pos$4[1] * z));
-			canvas.style.top = (_pos$4[1] + 13 | 0) + "px";
-			canvas.style.left = (_pos$4[0] - canvas.width / dpr / 2 | 0) + "px";
-			canvas.style.width = canvas.width / dpr + "px";
-			canvas.style.height = canvas.height / dpr + "px";
+			const px = _size$4[0] + Math.round(_size$4[0] * (_pos$4[0] * z));
+			const py = _size$4[1] - Math.round(_size$4[1] * (_pos$4[1] * z));
+			const cssW = canvas.width / dpr;
+			const cssH = canvas.height / dpr;
+			if (cssW !== this._lastW || cssH !== this._lastH) {
+				this._lastW = cssW;
+				this._lastH = cssH;
+				canvas.style.width = cssW + "px";
+				canvas.style.height = cssH + "px";
+			}
+			const x = px - cssW / 2 | 0;
+			const y = py + 13 | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 			EntityOverlay.append(canvas);
 		}
 	};
@@ -434323,6 +434542,7 @@ var init_EntityDialog = __esmMin((() => {
 	init_gl_matrix();
 	init_Events();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	vec4$3 = gl_matrix_default.vec4;
 	_pos$3 = /* @__PURE__ */ new Float32Array(4);
 	_size$3 = /* @__PURE__ */ new Float32Array(2);
@@ -434332,11 +434552,30 @@ var init_EntityDialog = __esmMin((() => {
 			this.tick = 0;
 			this.timeout = null;
 			this.display = false;
-			this.canvas = document.createElement("canvas");
-			this.canvas.className = "entity-dialog";
-			this.ctx = this.canvas.getContext("2d");
-			this.canvas.style.position = "absolute";
-			this.canvas.style.zIndex = 1;
+			this._canvas = null;
+			this._ctx = null;
+			this._lastX = NaN;
+			this._lastY = NaN;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const canvas = document.createElement("canvas");
+				canvas.className = "entity-dialog";
+				canvas.style.position = "absolute";
+				canvas.style.top = "0px";
+				canvas.style.left = "0px";
+				canvas.style.zIndex = 1;
+				this._canvas = canvas;
+				this._ctx = canvas.getContext("2d");
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
+		}
+		get ctx() {
+			this._ensureCanvas();
+			return this._ctx;
 		}
 		/**
 		* Add a message
@@ -434395,9 +434634,11 @@ var init_EntityDialog = __esmMin((() => {
 				Events.clearTimeout(this.timeout);
 				this.timeout = null;
 			}
-			this.canvas.remove();
+			if (this._canvas) this._canvas.remove();
 			this.display = false;
 			this.text = "";
+			this._lastX = NaN;
+			this._lastY = NaN;
 		}
 		/**
 		* Clean up dialog
@@ -434409,19 +434650,24 @@ var init_EntityDialog = __esmMin((() => {
 		* Rendering dialog box
 		*/
 		render(matrix) {
-			const canvas = this.canvas;
+			const canvas = this._ensureCanvas();
 			_pos$3[0] = 0;
 			_pos$3[1] = 90 / 35;
 			_pos$3[2] = 0;
 			_pos$3[3] = 1;
-			_size$3[0] = window.innerWidth / 2;
-			_size$3[1] = window.innerHeight / 2;
+			_size$3[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			_size$3[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			vec4$3.transformMat4(_pos$3, _pos$3, matrix);
 			const z = _pos$3[3] === 0 ? 1 : 1 / _pos$3[3];
-			_pos$3[0] = _size$3[0] + Math.round(_size$3[0] * (_pos$3[0] * z));
-			_pos$3[1] = _size$3[1] - Math.round(_size$3[1] * (_pos$3[1] * z));
-			canvas.style.top = (_pos$3[1] - canvas.height - 2 | 0) + "px";
-			canvas.style.left = (_pos$3[0] - canvas.width / 2 | 0) + "px";
+			const px = _size$3[0] + Math.round(_size$3[0] * (_pos$3[0] * z));
+			const py = _size$3[1] - Math.round(_size$3[1] * (_pos$3[1] * z));
+			const x = px - canvas.width / 2 | 0;
+			const y = py - canvas.height - 2 | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 			EntityOverlay.append(canvas);
 		}
 	};
@@ -435615,6 +435861,14 @@ var init_EntityRoom$1 = __esmMin((() => {
 	*/
 	EntityRoom.needFocus = false;
 	/**
+	* @var {boolean} no scrollable regions inside EntityRoom (skips staggered getComputedStyle + MutationObserver)
+	*/
+	EntityRoom.hasScrollbars = false;
+	/**
+	* @var {boolean} avoid redundant document.body attach/detach during prepare()
+	*/
+	EntityRoom.prepareDetached = true;
+	/**
 	* Initialize events
 	*/
 	EntityRoom.init = function init() {};
@@ -435706,15 +435960,19 @@ var init_EntityRoom$1 = __esmMin((() => {
 function Init$3() {
 	this.room = new Room(this);
 }
-var vec4$2, _pos$2, _size$2, Room;
+var vec4$2, _pos$2, _size$2, ROOM_HALF_WIDTH, MAX_NODE_POOL, _nodePool, Room;
 var init_EntityRoom = __esmMin((() => {
 	init_gl_matrix();
 	init_Client();
 	init_DBManager();
+	init_MouseEventHandler();
 	init_EntityRoom$1();
 	vec4$2 = gl_matrix_default.vec4;
 	_pos$2 = /* @__PURE__ */ new Float32Array(4);
 	_size$2 = /* @__PURE__ */ new Float32Array(2);
+	ROOM_HALF_WIDTH = 70;
+	MAX_NODE_POOL = 128;
+	_nodePool = [];
 	Room = class Room {
 		/**
 		* Constants
@@ -435743,6 +436001,9 @@ var init_EntityRoom = __esmMin((() => {
 			this.title = "";
 			this.count = 0;
 			this.limit = 0;
+			this._lastX = NaN;
+			this._lastY = NaN;
+			this._gen = 0;
 		}
 		/**
 		* Create a room
@@ -435754,6 +436015,9 @@ var init_EntityRoom = __esmMin((() => {
 		*/
 		create(title, id, type, clickable) {
 			const self = this;
+			const gen = ++this._gen;
+			this._lastX = NaN;
+			this._lastY = NaN;
 			function init() {
 				let filename = "chat_open";
 				switch (type) {
@@ -435772,22 +436036,29 @@ var init_EntityRoom = __esmMin((() => {
 				self.id = id;
 				self.node.onEnter = clickable ? self.owner.onRoomEnter.bind(self.owner) : null;
 				Client.loadFile(DB.INTERFACE_PATH + filename + ".bmp", function(url) {
+					if (self._gen !== gen || !self.node) return;
 					self.display = true;
-					if (self.node) {
-						self.node.setTitle(title, url);
-						self.updateHighlight();
-					}
+					self.node.setTitle(title, url);
+					self.updateHighlight();
 				});
 			}
+			if (!this.node && _nodePool.length > 0) this.node = _nodePool.pop();
 			if (this.node) {
 				init();
 				this.node.append();
+				const ui = this.node.ui[0];
+				ui.style.top = "0px";
+				ui.style.left = "0px";
+				ui.style.display = this.owner.culled ? "none" : "";
 				return;
 			}
 			this.node = EntityRoom_default.clone("EntityRoom", true);
 			this.node.init = init;
 			this.node.append();
-			if (this.owner.culled) this.node.ui[0].style.display = "none";
+			const ui = this.node.ui[0];
+			ui.style.top = "0px";
+			ui.style.left = "0px";
+			if (this.owner.culled) ui.style.display = "none";
 		}
 		/**
 		* Draw a shop's title yellow while the store search points to its vendor
@@ -435802,15 +436073,25 @@ var init_EntityRoom = __esmMin((() => {
 		* Remove Room
 		*/
 		remove() {
+			this._gen++;
 			this.display = false;
+			this._lastX = NaN;
+			this._lastY = NaN;
 			if (this.node) this.node.remove();
 		}
 		/**
 		* Clean Room
 		*/
 		clean() {
+			const node = this.node;
 			this.remove();
 			this.node = null;
+			if (node && node.__loaded && _nodePool.length < MAX_NODE_POOL) {
+				node.onEnter = null;
+				node.init = null;
+				node.setHighlight(false);
+				_nodePool.push(node);
+			}
 		}
 		/**
 		* Rendering Room
@@ -435823,14 +436104,19 @@ var init_EntityRoom = __esmMin((() => {
 			_pos$2[1] = 120 / 35;
 			_pos$2[2] = 0;
 			_pos$2[3] = 1;
-			_size$2[0] = window.innerWidth / 2;
-			_size$2[1] = window.innerHeight / 2;
+			_size$2[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			_size$2[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			vec4$2.transformMat4(_pos$2, _pos$2, matrix);
 			const z = _pos$2[3] === 0 ? 1 : 1 / _pos$2[3];
-			_pos$2[0] = _size$2[0] + Math.round(_size$2[0] * (_pos$2[0] * z));
-			_pos$2[1] = _size$2[1] - Math.round(_size$2[1] * (_pos$2[1] * z));
-			ui.style.top = (_pos$2[1] | 0) + "px";
-			ui.style.left = (_pos$2[0] - ui.clientWidth / 2 | 0) + "px";
+			const px = _size$2[0] + Math.round(_size$2[0] * (_pos$2[0] * z));
+			const py = _size$2[1] - Math.round(_size$2[1] * (_pos$2[1] * z));
+			const x = px - ROOM_HALF_WIDTH | 0;
+			const y = py | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				ui.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 		}
 	};
 }));
@@ -436966,6 +437252,7 @@ var vec4$1, _pos$1, _size$1, Emblem;
 var init_EntityEmblem = __esmMin((() => {
 	init_gl_matrix();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	vec4$1 = gl_matrix_default.vec4;
 	_pos$1 = /* @__PURE__ */ new Float32Array(4);
 	_size$1 = /* @__PURE__ */ new Float32Array(2);
@@ -436973,19 +437260,40 @@ var init_EntityEmblem = __esmMin((() => {
 		constructor() {
 			this.emblem = null;
 			this.display = false;
-			this.canvas = document.createElement("canvas");
-			this.canvas.className = "entity-emblem";
-			this.ctx = this.canvas.getContext("2d");
-			this.canvas.style.position = "absolute";
-			this.canvas.style.zIndex = 1;
+			this._canvas = null;
+			this._ctx = null;
 			this.entity = null;
+			this._lastX = NaN;
+			this._lastY = NaN;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const canvas = document.createElement("canvas");
+				canvas.className = "entity-emblem";
+				canvas.style.position = "absolute";
+				canvas.style.top = "0px";
+				canvas.style.left = "0px";
+				canvas.style.zIndex = 1;
+				this._canvas = canvas;
+				this._ctx = canvas.getContext("2d");
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
+		}
+		get ctx() {
+			this._ensureCanvas();
+			return this._ctx;
 		}
 		/**
 		* Remove Emblem GUI
 		*/
 		remove() {
 			this.display = false;
-			this.canvas.remove();
+			this._lastX = NaN;
+			this._lastY = NaN;
+			if (this._canvas) this._canvas.remove();
 		}
 		/**
 		* Clean Up Emblem
@@ -437009,19 +437317,24 @@ var init_EntityEmblem = __esmMin((() => {
 		* @param {mat4} matrix
 		*/
 		render(matrix) {
-			const canvas = this.canvas;
+			const canvas = this._ensureCanvas();
 			_pos$1[0] = 0;
 			_pos$1[1] = 4;
 			_pos$1[2] = 0;
 			_pos$1[3] = 1;
-			_size$1[0] = window.innerWidth / 2;
-			_size$1[1] = window.innerHeight / 2;
+			_size$1[0] = (Mouse.screen.width || window.innerWidth) * .5;
+			_size$1[1] = (Mouse.screen.height || window.innerHeight) * .5;
 			vec4$1.transformMat4(_pos$1, _pos$1, matrix);
 			const z = _pos$1[3] === 0 ? 1 : 1 / _pos$1[3];
-			_pos$1[0] = _size$1[0] + Math.round(_size$1[0] * (_pos$1[0] * z));
-			_pos$1[1] = _size$1[1] - Math.round(_size$1[1] * (_pos$1[1] * z));
-			canvas.style.top = (_pos$1[1] | 0) + "px";
-			canvas.style.left = (_pos$1[0] - canvas.width / 2 | 0) + "px";
+			const px = _size$1[0] + Math.round(_size$1[0] * (_pos$1[0] * z));
+			const py = _size$1[1] - Math.round(_size$1[1] * (_pos$1[1] * z));
+			const x = px - canvas.width / 2 | 0;
+			const y = py | 0;
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
 			EntityOverlay.append(canvas);
 		}
 	};
@@ -437056,6 +437369,7 @@ var init_EntityBattleMark = __esmMin((() => {
 	init_DBManager();
 	init_Client();
 	init_EntityOverlay();
+	init_MouseEventHandler();
 	vec4 = gl_matrix_default.vec4;
 	_pos = /* @__PURE__ */ new Float32Array(4);
 	MARK = "ÀüÀåÀûÇ¥½Ã.bmp";
@@ -437065,17 +437379,31 @@ var init_EntityBattleMark = __esmMin((() => {
 	BattleMark = class {
 		constructor() {
 			this.display = false;
-			this.canvas = document.createElement("img");
-			this.canvas.className = "entity-battlemark";
-			Object.assign(this.canvas.style, {
-				position: "absolute",
-				width: "24px",
-				height: "24px",
-				zIndex: 1
-			});
-			this.canvas.width = SIZE;
-			this.canvas.height = SIZE;
+			this._canvas = null;
 			this.entity = null;
+			this._lastX = NaN;
+			this._lastY = NaN;
+		}
+		_ensureCanvas() {
+			if (!this._canvas) {
+				const img = document.createElement("img");
+				img.className = "entity-battlemark";
+				Object.assign(img.style, {
+					position: "absolute",
+					top: "0px",
+					left: "0px",
+					width: "24px",
+					height: "24px",
+					zIndex: 1
+				});
+				img.width = SIZE;
+				img.height = SIZE;
+				this._canvas = img;
+			}
+			return this._canvas;
+		}
+		get canvas() {
+			return this._ensureCanvas();
 		}
 		/**
 		* Show it (another team) or take it away (our team)
@@ -437090,7 +437418,7 @@ var init_EntityBattleMark = __esmMin((() => {
 			if (this.display) return;
 			this.display = true;
 			loadMark((url) => {
-				this.canvas.src = url;
+				if (this.display) this._ensureCanvas().src = url;
 			});
 		}
 		/**
@@ -437098,7 +437426,9 @@ var init_EntityBattleMark = __esmMin((() => {
 		*/
 		remove() {
 			this.display = false;
-			this.canvas.remove();
+			this._lastX = NaN;
+			this._lastY = NaN;
+			if (this._canvas) this._canvas.remove();
 		}
 		/**
 		* Clean up (the entity leaves)
@@ -437112,24 +437442,29 @@ var init_EntityBattleMark = __esmMin((() => {
 		* @param {mat4} matrix
 		*/
 		render(matrix) {
+			const canvas = this._ensureCanvas();
 			_pos[0] = 0;
 			_pos[1] = 0;
 			_pos[2] = 0;
 			_pos[3] = 1;
-			const halfWidth = window.innerWidth / 2;
-			const halfHeight = window.innerHeight / 2;
+			const vw = Mouse.screen.width || window.innerWidth;
+			const rows = Mouse.screen.height || window.innerHeight;
+			const halfWidth = vw * .5;
+			const halfHeight = rows * .5;
 			vec4.transformMat4(_pos, _pos, matrix);
 			const z = _pos[3] === 0 ? 1 : 1 / _pos[3];
 			const screenX = Math.trunc(halfWidth + halfWidth * (_pos[0] * z));
 			const screenY = Math.trunc(halfHeight - halfHeight * (_pos[1] * z));
-			const rows = window.innerHeight;
 			const distanceScale = halfHeight / Math.tan(7.5 * Math.PI / 180) * (z / 5 / 7) / (rows * 1.34 / 768);
-			const x = screenX - SIZE / 2;
+			const x = screenX - SIZE / 2 | 0;
 			let y = Math.trunc(screenY - Math.trunc(rows * 100 / 480) * distanceScale);
 			if (window.VerticalFlip && window.VerticalFlip.isActive()) y = rows - y - SIZE;
-			this.canvas.style.left = x + "px";
-			this.canvas.style.top = y + "px";
-			EntityOverlay.append(this.canvas);
+			if (x !== this._lastX || y !== this._lastY) {
+				this._lastX = x;
+				this._lastY = y;
+				canvas.style.transform = `translate3d(${x}px,${y}px,0)`;
+			}
+			EntityOverlay.append(canvas);
 		}
 	};
 }));
@@ -438076,12 +438411,12 @@ function setCulled(entity, culled) {
 	if (entity.culled === culled) return;
 	entity.culled = culled;
 	const display = culled ? "none" : "";
-	entity.life.canvas.style.display = display;
-	entity.emblem.canvas.style.display = display;
-	entity.battleMark.canvas.style.display = display;
-	entity.display.canvas.style.display = display;
-	entity.dialog.canvas.style.display = display;
-	entity.cast.canvas.style.display = display;
+	if (entity.life._canvas) entity.life._canvas.style.display = display;
+	if (entity.emblem._canvas) entity.emblem._canvas.style.display = display;
+	if (entity.battleMark._canvas) entity.battleMark._canvas.style.display = display;
+	if (entity.display._canvas) entity.display._canvas.style.display = display;
+	if (entity.dialog._canvas) entity.dialog._canvas.style.display = display;
+	if (entity.cast._canvas) entity.cast._canvas.style.display = display;
 	if (entity.room.node) entity.room.node.ui[0].style.display = display;
 }
 /**
@@ -439913,7 +440248,24 @@ var init_UIProxy = __esmMin((() => {
 	};
 }));
 // src/UI/GUIComponent.js
-var GUIComponent;
+function getCommonStyleSheet() {
+	if (!_commonStyleSheet) {
+		_commonStyleSheet = new CSSStyleSheet();
+		_commonStyleSheet.replaceSync(Common_default$1);
+	}
+	return _commonStyleSheet;
+}
+function getComponentStyleSheet(cssText) {
+	if (!cssText) return null;
+	let sheet = _componentStyleSheets.get(cssText);
+	if (!sheet) {
+		sheet = new CSSStyleSheet();
+		sheet.replaceSync(cssText);
+		_componentStyleSheets.set(cssText, sheet);
+	}
+	return sheet;
+}
+var _supportsAdoptedSheets, _commonStyleSheet, _componentStyleSheets, GUIComponent;
 var init_GUIComponent = __esmMin((() => {
 	init_Common$1();
 	init_ButtonTooltip();
@@ -439927,6 +440279,9 @@ var init_GUIComponent = __esmMin((() => {
 	init_Scrollbars();
 	init_DataAttrs();
 	init_UIProxy();
+	_supportsAdoptedSheets = typeof CSSStyleSheet !== "undefined" && typeof CSSStyleSheet.prototype.replaceSync === "function" && typeof ShadowRoot !== "undefined" && "adoptedStyleSheets" in ShadowRoot.prototype;
+	_commonStyleSheet = null;
+	_componentStyleSheets = /* @__PURE__ */ new Map();
 	GUIComponent = class GUIComponent {
 		/**
 		* @param {string} name       - Unique component name
@@ -439947,7 +440302,10 @@ var init_GUIComponent = __esmMin((() => {
 			this._isDraggable = false;
 			this.mouseMode = MouseMode.STOP;
 			this.needFocus = true;
+			this.hasScrollbars = true;
+			this.prepareDetached = false;
 			this.manager = null;
+			this._compStyleSheet = null;
 			this.__loaded = false;
 			this.__preparing = false;
 			this.__active = false;
@@ -439987,25 +440345,33 @@ var init_GUIComponent = __esmMin((() => {
 			this._host.style.zIndex = "50";
 			this._host.style.position = "absolute";
 			this._shadow = this._host.attachShadow({ mode: "open" });
-			const commonStyle = document.createElement("style");
-			commonStyle.textContent = Common_default$1;
-			this._shadow.appendChild(commonStyle);
-			this._noCursorStyle = addNoCursorFallback(this._shadow);
-			const compStyle = document.createElement("style");
-			compStyle.setAttribute("data-component", this.name);
-			compStyle.textContent = this._cssText || "";
-			this._shadow.appendChild(compStyle);
+			if (_supportsAdoptedSheets) {
+				const commonSheet = getCommonStyleSheet();
+				const compSheet = getComponentStyleSheet(this._cssText);
+				this._compStyleSheet = compSheet;
+				this._shadow.adoptedStyleSheets = compSheet ? [commonSheet, compSheet] : [commonSheet];
+				this._noCursorStyle = addNoCursorFallback(this._shadow);
+			} else {
+				const commonStyle = document.createElement("style");
+				commonStyle.textContent = Common_default$1;
+				this._shadow.appendChild(commonStyle);
+				this._noCursorStyle = addNoCursorFallback(this._shadow);
+				const compStyle = document.createElement("style");
+				compStyle.setAttribute("data-component", this.name);
+				compStyle.textContent = this._cssText || "";
+				this._shadow.appendChild(compStyle);
+			}
 			this._container = document.createElement("div");
 			this._container.classList.add("ui-component-root");
 			this._shadow.appendChild(this._container);
 			if (this.render) this._container.innerHTML = this.render();
 			this._processAllDataAttrs(true);
 			this._createUIProxy();
-			document.body.appendChild(this._host);
+			if (!this.prepareDetached) document.body.appendChild(this._host);
 			if (this.init) this.init();
 			this._setupMouseMode();
 			attachFrameTooltips(this);
-			this._host.remove();
+			if (!this.prepareDetached) this._host.remove();
 			whenDrawn.suspend(this._host);
 		}
 		/**
@@ -440038,7 +440404,7 @@ var init_GUIComponent = __esmMin((() => {
 				getCursor()?.setType(getCursor()?.ACTION?.DEFAULT ?? 0);
 			}
 			if (this.onAppend) this.onAppend();
-			this._setupScrollbars();
+			if (this.hasScrollbars !== false) this._setupScrollbars();
 			this._fixPositionOverflow();
 			this.focus();
 		}
@@ -440144,8 +440510,10 @@ var init_GUIComponent = __esmMin((() => {
 			if (this.render) cloned.render = this.render;
 			cloned.mouseMode = this.mouseMode;
 			cloned.needFocus = this.needFocus;
+			cloned.hasScrollbars = this.hasScrollbars;
+			cloned.prepareDetached = this.prepareDetached;
 			if (full) for (const key of Object.keys(this)) {
-				if (key === "_host" || key === "_shadow" || key === "_container" || key === "ui" || key === "__loaded" || key === "__preparing" || key === "__scrollbarObserver") continue;
+				if (key === "_host" || key === "_shadow" || key === "_container" || key === "_compStyleSheet" || key === "ui" || key === "__loaded" || key === "__preparing" || key === "__scrollbarObserver") continue;
 				cloned[key] = this[key];
 			}
 			return cloned;
@@ -440267,6 +440635,11 @@ var init_GUIComponent = __esmMin((() => {
 			return parseHTML;
 		}
 		reloadCSS(newCssText) {
+			this._cssText = newCssText;
+			if (this._compStyleSheet) {
+				this._compStyleSheet.replaceSync(newCssText || "");
+				return;
+			}
 			if (this._shadow) {
 				const existing = this._shadow.querySelector("style[data-component]");
 				if (existing) existing.textContent = newCssText;
@@ -485098,14 +485471,25 @@ async function onFileLoaded(data, error, input) {
 	let gl, frames, texture, layers, palette;
 	let precision;
 	if (data && !error) switch (input.filename.substr(-3)) {
-		case "bmp": {
-			const bmpT0 = PerfProbe.enabled ? performance.now() : 0;
-			Texture.load(data, function() {
-				MemoryManager.set(input.filename, this.toDataURL(), error);
-				if (PerfProbe.enabled && bmpT0) PerfProbe.endPhase(PerfProbe.PHASE.ASSET_UPLOAD_BMP, bmpT0);
+		case "bmp":
+			Texture.load(data, function(success) {
+				const t0 = PerfProbe.enabled ? performance.now() : 0;
+				if (!success || !this) {
+					MemoryManager.set(input.filename, null, error || "Failed to load BMP");
+					if (PerfProbe.enabled) PerfProbe.endPhase(PerfProbe.PHASE.ASSET_UPLOAD_BMP, t0);
+					return;
+				}
+				if (typeof this.toBlob === "function" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") this.toBlob((blob) => {
+					if (blob) {
+						const url = URL.createObjectURL(blob);
+						Texture.retainBlob(url);
+						MemoryManager.set(input.filename, url, error);
+					} else MemoryManager.set(input.filename, this.toDataURL(), error);
+				}, "image/png");
+				else MemoryManager.set(input.filename, this.toDataURL(), error);
+				if (PerfProbe.enabled) PerfProbe.endPhase(PerfProbe.PHASE.ASSET_UPLOAD_BMP, t0);
 			});
 			return;
-		}
 		case "str": {
 			gl = await getActiveGLContext();
 			if (!gl) {

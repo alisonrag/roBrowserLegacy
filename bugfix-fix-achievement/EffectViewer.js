@@ -247261,12 +247261,14 @@ function achievementInfo(id, row) {
 	const rawResource = data.resource;
 	let resources = [];
 	if (rawResource && typeof rawResource === "object") {
-		resources = Object.keys(rawResource).filter((key) => {
-			if (key.trim() === "" || !Number.isFinite(Number(key))) return false;
-			const entry = rawResource[key];
-			return entry && typeof entry === "object";
-		}).sort((a, b) => Number(a) - Number(b)).map((key) => rawResource[key]);
-		if (resources.length === 0 && typeof rawResource.text === "string") resources = [rawResource];
+		resources = Object.keys(rawResource).filter((key) => key.trim() !== "" && Number.isFinite(Number(key))).sort((a, b) => Number(a) - Number(b)).map((key, progressIndex) => ({
+			entry: rawResource[key],
+			progressIndex
+		})).filter(({ entry }) => entry && typeof entry === "object");
+		if (resources.length === 0 && typeof rawResource.text === "string") resources = [{
+			entry: rawResource,
+			progressIndex: 0
+		}];
 	}
 	return {
 		id: Number(id),
@@ -247278,10 +247280,11 @@ function achievementInfo(id, row) {
 		iconName: String(data.group || ""),
 		group: Number(data.major) || 0,
 		sub: Number(data.minor) || 0,
-		rewards: resources.map((resource) => ({
+		rewards: resources.map(({ entry: resource, progressIndex }) => ({
 			text: String(resource.text || ""),
 			targetCount: Number(resource.count) || 0,
-			conditionId: resource.shortcut !== void 0 && resource.shortcut !== null ? Number(resource.shortcut) : -1
+			conditionId: resource.shortcut !== void 0 && resource.shortcut !== null ? Number(resource.shortcut) : -1,
+			progressIndex
 		})),
 		reward: {
 			itemId: Number(reward.item) || 0,
@@ -247374,7 +247377,8 @@ function completionDate(completedAt) {
 */
 function trackedObjectives(info, record) {
 	return info.rewards.map((reward, index) => {
-		const value = record.objectives[index];
+		const progressIndex = Number.isInteger(reward.progressIndex) ? reward.progressIndex : index;
+		const value = record.objectives[progressIndex] || 0;
 		if (info.progressMode === PROGRESS.COUNT) {
 			const count = `(${value}/${reward.targetCount})`;
 			return {
@@ -248462,7 +248466,8 @@ var init_Achievement$1 = __esmMin((() => {
 				outlined: true
 			});
 			info.rewards.forEach((reward, index) => {
-				const value = record.objectives[index];
+				const progressIndex = Number.isInteger(reward.progressIndex) ? reward.progressIndex : index;
+				const value = record.objectives[progressIndex] || 0;
 				let color;
 				let done;
 				let line = reward.text;

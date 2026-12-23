@@ -326224,18 +326224,25 @@ var init_PlayerStatusLists = __esmMin((() => {
 }));
 // src/Renderer/Effects/Status/ReapplySkillEffects.js
 /**
-* The level the player has of a skill, from CSession's skill bundle. roBrowser keeps no m_skillBundle
-* (its skills are in the skill window): without one the level reads 0, rather than throwing out of the
-* map's load, which then never finished (a Star Gladiator's Devil, back on the map after a swap).
+* The level the player has of a skill: reads from CSession's skill bundle if present, otherwise from
+* roBrowser's SkillList UI model (getSkillById). Returns 0 when not learned or unavailable, so map
+* loading never throws on a missing skill bundle.
 *
 * @param {number} skillId
 * @return {number}
 */
 function sessionSkillLevel(skillId) {
 	const bundle = g_session && g_session.m_skillBundle;
-	if (!bundle || typeof bundle.Lookup !== "function") return 0;
-	const skill = bundle.Lookup(skillId);
-	return (skill && skill.level) | 0;
+	if (bundle && typeof bundle.Lookup === "function") {
+		const skill = bundle.Lookup(skillId);
+		return (skill && skill.level) | 0;
+	}
+	const ui = Controller$4 && typeof Controller$4.getUI === "function" ? Controller$4.getUI() : null;
+	if (ui && typeof ui.getSkillById === "function") {
+		const skill = ui.getSkillById(skillId);
+		return (skill && skill.level) | 0;
+	}
+	return 0;
 }
 function reapply(types, handler) {
 	for (const type of [].concat(types)) REAPPLY.set(type, handler);
@@ -326280,6 +326287,7 @@ function ReapplySkillEffects() {
 var SKID_SG_DEVIL, SKID_SJ_PURIFY, WID_DEBUFFREMOVEWND$1, ST_SU_HIDE$1, STACKED, REAPPLY;
 var init_ReapplySkillEffects = __esmMin((() => {
 	init_CppRuntime();
+	init_SkillList();
 	init_RagEffectData();
 	init_StatusIds();
 	init_ActorEffects();

@@ -97,8 +97,8 @@ var init_Configs = __esmMin((() => {
 		static getWebServerUrl = (path) => {
 			const protocol = typeof window !== "undefined" ? window.location.protocol : "";
 			if (protocol !== "http:" && protocol !== "https:") {
-				const configured = Configs.get("webserverAddress", "http://127.0.0.1:8888");
-				return (typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "") + path;
+				const configured = Configs.get("webserverAddress");
+				return `${(typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "") || "http://127.0.0.1:8888"}${path}`;
 			}
 			return path;
 		};

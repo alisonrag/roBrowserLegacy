@@ -373064,6 +373064,10 @@ function processDamageMessages() {
 			queue.splice(i, 1);
 			if (typeof msg.onImpact === "function") msg.onImpact();
 			const hasKnockback = typeof msg.cellX === "number" && typeof msg.cellY === "number" && msg.cellX >= 0 && msg.cellY >= 0;
+			if (this === SessionStorage_default.Entity && hasKnockback) {
+				this.preMoveOn = false;
+				this._preMoveFallback = null;
+			}
 			const isPC = this.objecttype === this.constructor.TYPE_PC || this.objecttype === this.constructor.TYPE_DISGUISED;
 			const isAttacking = this.action === this.ACTION.ATTACK || this.action === this.ACTION.ATTACK1 || this.action === this.ACTION.ATTACK2 || this.action === this.ACTION.ATTACK3;
 			const motionSpeed = typeof msg.attackedMT === "number" ? msg.attackedMT / 288 : 1;
@@ -373129,9 +373133,12 @@ function walkProcess() {
 		}
 	}
 	if (this === SessionStorage_default.Entity && this._preMoveFallback && now > this._preMoveFallback.deadline) {
-		const fallback = this._preMoveFallback;
-		this._preMoveFallback = null;
-		if (this.action !== this.ACTION.DIE && this.action !== this.ACTION.HURT && this.action !== this.ACTION.SIT) this.stopMove(fallback.x, fallback.y);
+		if (this.action === this.ACTION.DIE) this._preMoveFallback = null;
+		else if (this.action !== this.ACTION.HURT && this.action !== this.ACTION.SIT) {
+			const fallback = this._preMoveFallback;
+			this._preMoveFallback = null;
+			this.stopMove(fallback.x, fallback.y);
+		}
 	}
 	if (typeof this._knockbackDestX === "number" && typeof this._knockbackDestY === "number" && isFinite(this._knockbackDestX) && isFinite(this._knockbackDestY)) {
 		const remaining = this._knockbackStartTick - now + 200;
@@ -373706,11 +373713,11 @@ function requestMovePrimitive(x, y, now = Date.now()) {
 	pkt.dest[0] = tx;
 	pkt.dest[1] = ty;
 	Network.sendPacket(pkt);
-	if (Configs.get("movePrediction", true)) predictMove(player, tx, ty, now);
+	if (Configs.get("movePrediction", false)) predictMove(player, tx, ty, now);
 	return true;
 }
 /**
-* movePrediction (enabled by default; set movePrediction: false in config to disable): start walking before the
+* movePrediction (disabled by default; set movePrediction: true in config to enable): start walking before the
 * server answers, through the client's own AM_PREMOVE (Entity.preMove: the walk starts half a ping after the
 * request, on the server's timeline, and the server's ZC_NOTIFY_PLAYERMOVE takes it over). Only when standing and
 * idle (where the server starts a walk right away from the current cell, rather than finishing a step along an

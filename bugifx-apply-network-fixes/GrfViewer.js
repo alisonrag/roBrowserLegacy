@@ -281640,6 +281640,7 @@ var CppRuntime_exports = /* @__PURE__ */ __exportAll({
 	setEffectWindow: () => setEffectWindow,
 	setHotkeyScript: () => setHotkeyScript,
 	setView: () => setView$1,
+	skillLevel: () => skillLevel,
 	syncStatuses: () => syncStatuses,
 	timeGetTime: () => timeGetTime,
 	toInt: () => toInt,
@@ -282077,6 +282078,10 @@ function EffectLifetime(type) {
 /** The skill's id name */
 function SkillIdName(skill) {
 	return _engine.skillName(skill);
+}
+/** Learned level of a skill from the bound engine hook (0 if unlearned or unbound) */
+function skillLevel(skillId) {
+	return _engine.skillLevel ? _engine.skillLevel(skillId) | 0 : 0;
 }
 /**
 * Start loading a .str into the resource cache
@@ -283006,6 +283011,7 @@ Visible() {
 		spawnEffect: () => null,
 		option: (id) => id === TT_EFFECT_ON_OFF ? 1 : 0,
 		skillName: () => "",
+		skillLevel: () => 0,
 		/** Client.loadFile: (path, onload(ArrayBuffer), onerror) */
 		loadFile: (path, onload, onerror) => onerror(),
 		statusIconName: () => null,
@@ -326236,7 +326242,7 @@ var init_PlayerStatusLists = __esmMin((() => {
 // src/Renderer/Effects/Status/ReapplySkillEffects.js
 /**
 * The level the player has of a skill: reads from CSession's skill bundle if present, otherwise from
-* roBrowser's SkillList UI model (getSkillById). Returns 0 when not learned or unavailable, so map
+* the engine's skillLevel hook (SkillList). Returns 0 when not learned or unavailable, so map
 * loading never throws on a missing skill bundle.
 *
 * @param {number} skillId
@@ -326248,12 +326254,7 @@ function sessionSkillLevel(skillId) {
 		const skill = bundle.Lookup(skillId);
 		return (skill && skill.level) | 0;
 	}
-	const ui = Controller$4 && typeof Controller$4.getUI === "function" ? Controller$4.getUI() : null;
-	if (ui && typeof ui.getSkillById === "function") {
-		const skill = ui.getSkillById(skillId);
-		return (skill && skill.level) | 0;
-	}
-	return 0;
+	return skillLevel(skillId);
 }
 function reapply(types, handler) {
 	for (const type of [].concat(types)) REAPPLY.set(type, handler);
@@ -326298,7 +326299,6 @@ function ReapplySkillEffects() {
 var SKID_SG_DEVIL, SKID_SJ_PURIFY, WID_DEBUFFREMOVEWND$1, ST_SU_HIDE$1, STACKED, REAPPLY;
 var init_ReapplySkillEffects = __esmMin((() => {
 	init_CppRuntime();
-	init_SkillList();
 	init_RagEffectData();
 	init_StatusIds();
 	init_ActorEffects();
@@ -353564,6 +353564,12 @@ function bindRagEffects(EffectManager) {
 		skillName(skill) {
 			return SkillInfo[skill]?.Name ?? "";
 		},
+		/** Learned level of a skill from SkillList */
+		skillLevel(skillId) {
+			const ui = Controller$4.getUI();
+			const skill = ui && typeof ui.getSkillById === "function" ? ui.getSkillById(skillId) : null;
+			return (skill && skill.level) | 0;
+		},
 		/** The ground height at a client point: y up is negative, 5 units to a cell */
 		terrainHeight(x, z) {
 			return -Altitude.getCellHeight(x / 5 - .5, z / 5 - .5) * 5;
@@ -353759,6 +353765,7 @@ var init_RagEffectEngine = __esmMin((() => {
 	init_Sprite();
 	init_StatusIcons();
 	init_PartyFriends();
+	init_SkillList();
 	init_StatusInfo();
 	init_DBManager();
 	init_SkillInfo();

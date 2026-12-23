@@ -88,20 +88,17 @@ var init_Configs = __esmMin((() => {
 			return _server$2;
 		};
 		/**
-		* Build a web server API URL, using webserverAddress when configured and
-		* falling back to a relative path over HTTP/HTTPS or the local default.
+		* Build a web server API URL, using a relative path over HTTP/HTTPS (proxied)
+		* and webserverAddress (or the local default) on non-browser protocols.
 		*
 		* @param {string} path
 		* @return {string}
 		*/
 		static getWebServerUrl = (path) => {
+			const protocol = typeof window !== "undefined" ? window.location.protocol : "";
+			if (protocol === "http:" || protocol === "https:") return path;
 			const configured = Configs.get("webserverAddress");
-			let base = typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "";
-			if (!base) {
-				const protocol = typeof window !== "undefined" ? window.location.protocol : "";
-				base = protocol === "http:" || protocol === "https:" ? "" : "http://127.0.0.1:8888";
-			}
-			return base + path;
+			return ((typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "") || "http://127.0.0.1:8888") + path;
 		};
 	};
 	/**
@@ -447738,7 +447735,7 @@ var init_EntityDropEffect = __esmMin((() => {
 		EffectConst_default.DROPEFFECT_GREEN,
 		EffectConst_default.DROPEFFECT_RED
 	];
-	allGradeEffects = gradeDropEffects.filter(Boolean);
+	allGradeEffects = [EffectConst_default.DROPEFFECT_PINK, ...gradeDropEffects.filter(Boolean)];
 	DropEffect = class {
 		constructor(entity) {
 			this.isLoaded = false;
@@ -447780,33 +447777,16 @@ var init_EntityDropEffect = __esmMin((() => {
 		load(effectManager, dropEffectMode, itemEffectId = null) {
 			const hasItemEffect = typeof itemEffectId === "number" && itemEffectId > 0;
 			const gradeEffect = Number.isInteger(dropEffectMode) && dropEffectMode >= 1 && dropEffectMode <= 5 ? gradeDropEffects[dropEffectMode] : null;
-			if (!hasItemEffect && !gradeEffect) return;
-			if (this.entity.isVisible()) {
-				if (!this.isLoaded) {
-					const [x, y, z] = this.entity.position;
-					effectManager.spam({
-						ownerAID: this.entity.GID,
-						position: effectManager.isClientEffect(effect) ? [
-							x,
-							y,
-							Altitude.getCellHeight(x, y)
-						] : [
-							x,
-							y,
-							z - 7.5
-						],
-						effectId: effect,
-						persistent: true
-					});
-					this.isLoaded = true;
-				}
-			} else {
+			const fallbackEffect = !hasItemEffect && dropEffectMode === 0 ? EffectConst_default.DROPEFFECT_PINK : null;
+			if (!hasItemEffect && !gradeEffect && !fallbackEffect) return;
+			if (!this.entity.isVisible()) {
 				this.remove(effectManager);
 				return;
 			}
 			if (this.isLoaded) return;
 			if (hasItemEffect) this._spawn(effectManager, itemEffectId);
 			if (gradeEffect && gradeEffect !== itemEffectId) this._spawn(effectManager, gradeEffect);
+			if (fallbackEffect) this._spawn(effectManager, fallbackEffect);
 			this.isLoaded = this.effectIds.length > 0;
 		}
 		/**
@@ -475969,12 +475949,9 @@ function onEntityQuestNotifyEffect(pkt) {
 			color = 0xffff00;
 			break;
 		case 2:
-			color = 0xffa500;
-			break;
-		case 3:
 			color = 57706;
 			break;
-		case 4:
+		case 3:
 			color = 8388736;
 			break;
 		default:

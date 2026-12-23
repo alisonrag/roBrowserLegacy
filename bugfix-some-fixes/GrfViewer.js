@@ -111,16 +111,18 @@ var init_Configs = __esmMin((() => {
 		};
 		/**
 		* Build a web server API URL, using a relative path over HTTP/HTTPS (proxied)
-		* and webserverAddress (or the local default) on non-browser protocols.
+		* and webserverAddress config on Electron protocol.
 		*
 		* @param {string} path
 		* @return {string}
 		*/
 		static getWebServerUrl = (path) => {
 			const protocol = typeof window !== "undefined" ? window.location.protocol : "";
-			if (protocol === "http:" || protocol === "https:") return path;
-			const configured = Configs.get("webserverAddress");
-			return ((typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "") || "http://127.0.0.1:8888") + path;
+			if (protocol !== "http:" && protocol !== "https:") {
+				const configured = Configs.get("webserverAddress", "http://127.0.0.1:8888");
+				return (typeof configured === "string" ? configured.trim().replace(/\/+$/, "") : "") + path;
+			}
+			return path;
 		};
 	};
 	/**

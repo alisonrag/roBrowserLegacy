@@ -367543,6 +367543,16 @@ var init_EffectManager = __esmMin((() => {
 			console.log("%c[DEBUG] EffectManager _list: ", "color:#F5B342", _list$2);
 		}
 		/**
+		* Whether an effect id is present in EffectDB with at least one effect row
+		*
+		* @param {number} effectID
+		* @return {boolean}
+		*/
+		static hasEffect(effectID) {
+			const rows = EffectTable[effectID];
+			return !!rows && rows.length > 0;
+		}
+		/**
 		* Whether an effect id plays the client's own effect code (RAG or CEFFECT) in place of roBrowser's rows
 		*
 		* @param {number} effectID
@@ -447723,6 +447733,7 @@ var init_EntityDropEffect = __esmMin((() => {
 			const [x, y, z] = this.entity.position;
 			effectManager.spam({
 				ownerAID: this.entity.GID,
+				ownerEntity: this.entity,
 				position: effectManager.isClientEffect(effectId) ? [
 					x,
 					y,
@@ -447746,7 +447757,7 @@ var init_EntityDropEffect = __esmMin((() => {
 		* @param {number|null} [itemEffectId] - itemInfo.lub EffectID if present
 		*/
 		load(effectManager, dropEffectMode, itemEffectId = null) {
-			const hasItemEffect = typeof itemEffectId === "number" && itemEffectId > 0;
+			const hasItemEffect = typeof itemEffectId === "number" && itemEffectId > 0 && (typeof effectManager.hasEffect !== "function" || effectManager.hasEffect(itemEffectId));
 			const gradeEffect = Number.isInteger(dropEffectMode) && dropEffectMode >= 1 && dropEffectMode <= 5 ? gradeDropEffects[dropEffectMode] : null;
 			const fallbackEffect = !hasItemEffect && dropEffectMode === 0 ? EffectConst_default.DROPEFFECT_PINK : null;
 			if (!hasItemEffect && !gradeEffect && !fallbackEffect) return;
@@ -475875,7 +475886,7 @@ function onEntityQuestNotifyEffect(pkt) {
 			]
 		});
 	}
-	if (pkt.effect === 9999 || pkt.xPos < 0 || pkt.yPos < 0) {
+	if (pkt.xPos < 0 || pkt.yPos < 0) {
 		Controller$5.removeNpcMark(pkt.npcID);
 		return;
 	}
@@ -477519,13 +477530,13 @@ var init_ItemObject = __esmMin((() => {
 			entity.files.body.spr = path + ".spr";
 			entity.files.body.act = path + ".act";
 			entity.files.shadow.size = .4;
-			if (showdropeffect === 1) entity.dropEffect.load(EffectManager, dropeffectmode, it.EffectID);
-			entity.animations.add(function(tick) {
-				const level = Altitude.getCellHeight(entity.position[0], entity.position[1]);
-				entity.position[2] = Math.max(level, z - tick / 40);
-				return entity.position[2] === level;
+			const registered = EntityManager.add(entity);
+			registered.animations.add(function(tick) {
+				const level = Altitude.getCellHeight(registered.position[0], registered.position[1]);
+				registered.position[2] = Math.max(level, z - tick / 40);
+				return registered.position[2] === level;
 			});
-			EntityManager.add(entity);
+			if (showdropeffect === 1) registered.dropEffect.load(EffectManager, dropeffectmode, it.EffectID);
 		}
 		/**
 		* Remove an object from ground

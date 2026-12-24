@@ -355335,14 +355335,17 @@ function applyHatEffectData(data) {
 }
 /**
 * Clear loaded hat effect tables and reset loader state (e.g. on server switch).
+* Keeps the callback queue closed so packets arriving when Lua loading is skipped
+* do not accumulate closures in memory.
 */
 function resetHatEffectInfo() {
+	loadGeneration++;
 	hatEffectTable.clear();
 	footPrintEffectTable.clear();
 	effectHatItemSet.clear();
 	callResultCache.clear();
 	hatScriptLoaded = false;
-	if (!waiting) waiting = [];
+	waiting = null;
 }
 /**
 * "hatEffectTable" has the id: the client gives each of
@@ -355469,8 +355472,7 @@ function getFootprintStrFileBottom(id) {
 /** Function #18: GetFootprintStrFileTop(EffectID) */
 function getFootprintStrFileTop(id) {
 	const fp = footPrintEffectTable.get(Number(id));
-	if (fp && isDefined(fp.StrFile_Top_Left) && isDefined(fp.StrFile_Top_Right)) return [String(fp.StrFile_Top_Left), String(fp.StrFile_Top_Right)];
-	return ["", ""];
+	return [isDefined(fp?.StrFile_Top_Left) ? String(fp.StrFile_Top_Left) : void 0, isDefined(fp?.StrFile_Top_Right) ? String(fp.StrFile_Top_Right) : void 0];
 }
 /** Function #19: GetFootprintStrScale(EffectID) */
 function getFootprintStrScale(id) {
@@ -355548,11 +355550,14 @@ function callHatScript(name, format, inputs) {
 */
 async function loadHatEffectInfo(luaPath, onEnd) {
 	resetHatEffectInfo();
+	const generation = loadGeneration;
+	waiting = [];
 	const dir = luaPath + "hateffectinfo/";
 	try {
 		const loadedFiles = [];
 		for (const name of HAT_EFFECT_FILES) try {
 			const raw = await loadFile$2(dir + name);
+			if (generation !== loadGeneration) return;
 			const buffer = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
 			if (buffer && buffer.byteLength > 0) loadedFiles.push({
 				name,
@@ -355562,6 +355567,7 @@ async function loadHatEffectInfo(luaPath, onEnd) {
 		} catch (error) {
 			console.warn("[HatEffect] " + name, error);
 		}
+		if (generation !== loadGeneration) return;
 		if (loadedFiles.length === 0) {
 			hatScriptLoaded = true;
 			return;
@@ -355597,18 +355603,21 @@ async function loadHatEffectInfo(luaPath, onEnd) {
 				return extracted;
 			}
 		});
+		if (generation !== loadGeneration) return;
 		if (fromCache) console.log("Loaded \"" + dir + "hateffectinfo.lub\" from parsed cache.");
 		applyHatEffectData(parsed);
 	} catch (error) {
 		console.error("[HatEffect] load error", error);
 	} finally {
-		const callbacks = waiting;
-		waiting = null;
-		if (callbacks) for (const callback of callbacks) callback();
+		if (generation === loadGeneration) {
+			const callbacks = waiting;
+			waiting = null;
+			if (callbacks) for (const callback of callbacks) callback();
+		}
 		if (typeof onEnd === "function") onEnd();
 	}
 }
-var HAT_EFFECT_PARSER_VERSION, HAT_EFFECT_FILES, hatEffectTable, footPrintEffectTable, effectHatItemSet, callResultCache, hatScriptLoaded, waiting, EXTRACT_HAT_TABLES_LUA, HAT_SCRIPT_GETTERS;
+var HAT_EFFECT_PARSER_VERSION, HAT_EFFECT_FILES, hatEffectTable, footPrintEffectTable, effectHatItemSet, callResultCache, hatScriptLoaded, waiting, loadGeneration, EXTRACT_HAT_TABLES_LUA, HAT_SCRIPT_GETTERS;
 var init_HatEffectLoader = __esmMin((() => {
 	init_CodepageManager();
 	init_LuaModuleLoader();
@@ -355640,8 +355649,9 @@ var init_HatEffectLoader = __esmMin((() => {
 	/** @type {Map<string, Array>} */
 	callResultCache = /* @__PURE__ */ new Map();
 	hatScriptLoaded = false;
-	/** whenHatScriptLoaded's callbacks waiting for the load */
-	waiting = [];
+	/** whenHatScriptLoaded's callbacks waiting for an active load; null when no load is pending */
+	waiting = null;
+	loadGeneration = 0;
 	EXTRACT_HAT_TABLES_LUA = String.raw`
 	local function escape_str(str)
 		return str:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("%c", function(c)

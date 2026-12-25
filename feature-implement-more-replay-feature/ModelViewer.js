@@ -242735,10 +242735,18 @@ function createQuestHelper(config) {
 		if (titleEl) titleEl.innerHTML = markupToHtml(quest.title);
 		const descEl = root.querySelector(".quest-info-description-panel-text .quest-ui-text-span");
 		if (descEl) descEl.innerHTML = markupToHtml(quest.description);
-		let list = "";
-		for (const huntID in quest.hunt_list) list += `<li>${markupToHtml(quest.hunt_list[huntID].mobName)} ( ${quest.hunt_list[huntID].huntCount} / ${quest.hunt_list[huntID].maxCount} )</li>`;
 		const monsterEl = root.querySelector(".quest-info-monster-panel-text .quest-ui-text-span");
-		if (monsterEl) monsterEl.innerHTML = `<ul class="quest-ui-monster-list">${list}<ul>`;
+		if (monsterEl) {
+			const ul = document.createElement("ul");
+			ul.className = "quest-ui-monster-list";
+			for (const huntID in quest.hunt_list) {
+				const hunt = quest.hunt_list[huntID];
+				const li = document.createElement("li");
+				li.textContent = `${hunt.mobName} ( ${hunt.huntCount} / ${hunt.maxCount} )`;
+				ul.appendChild(li);
+			}
+			monsterEl.replaceChildren(ul);
+		}
 		if (quest.reward_exp_base > 0) {
 			const baseEl = root.querySelector(".quest-info-reward-li-base");
 			if (baseEl) baseEl.textContent = quest.reward_exp_base;
@@ -242776,23 +242784,29 @@ function createQuestHelper(config) {
 		if (summaryEl) summaryEl.innerHTML = markupToHtml(quest.summary);
 		const objectiveEl = root.querySelector(".objective");
 		if (objectiveEl) objectiveEl.innerHTML = markupToHtml(quest.description);
-		let list = "<select class=\"monster-select\">";
-		let first = true;
-		for (const huntID in quest.hunt_list) {
-			if (first) {
-				const killedEl = root.querySelector(".killed");
-				if (killedEl) killedEl.textContent = quest.hunt_list[huntID].huntCount;
-				const limitedEl = root.querySelector(".limited");
-				if (limitedEl) limitedEl.textContent = quest.hunt_list[huntID].maxCount;
-				first = false;
-			}
-			list += `<option current="${quest.hunt_list[huntID].huntCount}" max="${quest.hunt_list[huntID].maxCount}">${markupToHtml(quest.hunt_list[huntID].mobName)}</option>`;
-		}
-		list += "</select>";
 		const monsterEl = root.querySelector(".monster");
-		if (monsterEl) monsterEl.innerHTML = list;
-		const selectEl = root.querySelector(".monster-select");
-		if (selectEl) selectEl.addEventListener("change", (e) => onSelectMonster(e));
+		if (monsterEl) {
+			const select = document.createElement("select");
+			select.className = "monster-select";
+			let first = true;
+			for (const huntID in quest.hunt_list) {
+				const hunt = quest.hunt_list[huntID];
+				if (first) {
+					const killedEl = root.querySelector(".killed");
+					if (killedEl) killedEl.textContent = hunt.huntCount;
+					const limitedEl = root.querySelector(".limited");
+					if (limitedEl) limitedEl.textContent = hunt.maxCount;
+					first = false;
+				}
+				const option = document.createElement("option");
+				option.setAttribute("current", hunt.huntCount);
+				option.setAttribute("max", hunt.maxCount);
+				option.textContent = hunt.mobName;
+				select.appendChild(option);
+			}
+			monsterEl.replaceChildren(select);
+			select.addEventListener("change", (e) => onSelectMonster(e));
+		}
 	};
 	QuestHelper.clearQuestDesc = renewLayout ? function clearQuestDesc() {
 		const root = QuestHelper.getRoot();
@@ -242984,10 +242998,28 @@ var init_QuestWindow = __esmMin((() => {
 		if (!root) return;
 		const title = quest.title.length > 25 ? `${quest.title.substr(0, 25)}...` : quest.title;
 		const summary = quest.summary.length > 25 ? `${quest.summary.substr(0, 25)}...` : quest.summary;
-		let list = "";
-		for (const huntID in quest.hunt_list) list += `<li>${quest.hunt_list[huntID].mobName} ( ${quest.hunt_list[huntID].huntCount} / ${quest.hunt_list[huntID].maxCount} )</li>`;
 		const ul = root.querySelector(".quest-window-ul");
-		if (ul) ul.insertAdjacentHTML("beforeend", `<li class="quest-window-li"> <div class="quest-window-li-title">${title}</div> <div class="quest-window-li-summary">${summary}</div> <div class="quest-window-li-monster"><ul>${list}</ul></div> </li>`);
+		if (!ul) return;
+		const li = document.createElement("li");
+		li.className = "quest-window-li";
+		const titleDiv = document.createElement("div");
+		titleDiv.className = "quest-window-li-title";
+		titleDiv.textContent = title;
+		const summaryDiv = document.createElement("div");
+		summaryDiv.className = "quest-window-li-summary";
+		summaryDiv.textContent = summary;
+		const monsterDiv = document.createElement("div");
+		monsterDiv.className = "quest-window-li-monster";
+		const monsterUl = document.createElement("ul");
+		for (const huntID in quest.hunt_list) {
+			const hunt = quest.hunt_list[huntID];
+			const huntLi = document.createElement("li");
+			huntLi.textContent = `${hunt.mobName} ( ${hunt.huntCount} / ${hunt.maxCount} )`;
+			monsterUl.appendChild(huntLi);
+		}
+		monsterDiv.appendChild(monsterUl);
+		li.append(titleDiv, summaryDiv, monsterDiv);
+		ul.appendChild(li);
 	};
 	/**
 	* Export
@@ -274725,10 +274757,15 @@ function onGuildRelation(pkt) {
 * @param {number} guildId
 * @param {number} version
 * @param {Uint8Array} rawBytes
+* @param {Object} [cache=_emblems]
+* @param {number|null} [expectedReplayGen=null]
 */
-function applyGuildEmblemBytes(guildId, version, rawBytes) {
+function applyGuildEmblemBytes(guildId, version, rawBytes, cache = _emblems, expectedReplayGen = null) {
 	if (!rawBytes || rawBytes.byteLength < 3) return;
-	if (!_emblems[guildId]) _emblems[guildId] = {
+	const isReplayScoped = expectedReplayGen !== null;
+	const isStaleReplay = () => isReplayScoped && (expectedReplayGen !== _replayGeneration || cache !== _replayEmblems);
+	if (isStaleReplay()) return;
+	if (!cache[guildId]) cache[guildId] = {
 		version: -1,
 		image: new Image(),
 		gif: null,
@@ -274746,9 +274783,10 @@ function applyGuildEmblemBytes(guildId, version, rawBytes) {
 	const decodedIsGif = decoded.byteLength >= 3 && decoded[0] === 71 && decoded[1] === 73 && decoded[2] === 70;
 	const blob = new Blob([decoded], { type: decodedIsGif ? "image/gif" : "image/bmp" });
 	const src = URL.createObjectURL(blob);
-	const emblem = _emblems[guildId];
-	emblem.version = version;
+	const emblem = cache[guildId];
+	if (version >= emblem.version) emblem.version = version;
 	function renderEmblem(imgEl, gifCanvas) {
+		if (isStaleReplay()) return;
 		emblem.image = imgEl;
 		emblem.gif = gifCanvas || null;
 		if (guildId === GuildEngine.guild_id) Guild_default.setEmblem(imgEl);
@@ -274759,7 +274797,7 @@ function applyGuildEmblemBytes(guildId, version, rawBytes) {
 	}
 	if (decodedIsGif) {
 		Texture.processGifToSpriteSheet(blob, function(success) {
-			if (!success) {
+			if (!success || isStaleReplay()) {
 				URL.revokeObjectURL(src);
 				return;
 			}
@@ -274768,8 +274806,9 @@ function applyGuildEmblemBytes(guildId, version, rawBytes) {
 			img.onload = () => renderEmblem(img, gifCanvas);
 			img.decoding = "async";
 			Texture.load(src, function() {
-				img.src = this.toDataURL();
 				URL.revokeObjectURL(src);
+				if (isStaleReplay()) return;
+				img.src = this.toDataURL();
 			});
 		});
 		return;
@@ -274778,8 +274817,9 @@ function applyGuildEmblemBytes(guildId, version, rawBytes) {
 	img.onload = () => renderEmblem(img, null);
 	img.decoding = "async";
 	Texture.load(src, function() {
-		img.src = this.toDataURL();
 		URL.revokeObjectURL(src);
+		if (isStaleReplay()) return;
+		img.src = this.toDataURL();
 	});
 }
 /**
@@ -274788,6 +274828,10 @@ function applyGuildEmblemBytes(guildId, version, rawBytes) {
 * @param {object} pkt - PACKET.ZC.GUILD_EMBLEM_IMG
 */
 function onGuildEmblem(pkt) {
+	if (_replayEmblems !== null) {
+		applyGuildEmblemBytes(pkt.GDID, pkt.emblemVersion, pkt.img, _replayEmblems, _replayGeneration);
+		return;
+	}
 	applyGuildEmblemBytes(pkt.GDID, pkt.emblemVersion, pkt.img);
 }
 /**
@@ -275160,7 +275204,7 @@ function onGuildHostilityResult(pkt) {
 	}
 }
 function onGuildCastleInfo(pkt) {}
-var _emblems, _pendingGuildSkillRequest, _memberInfoTimer, _emblemNotified, _lastInvited, GuildEngine;
+var _emblems, _replayEmblems, _replayGeneration, _pendingGuildSkillRequest, _memberInfoTimer, _emblemNotified, _lastInvited, GuildEngine;
 var init_Guild = __esmMin((() => {
 	init_DBManager();
 	init_Inflate();
@@ -275184,6 +275228,14 @@ var init_Guild = __esmMin((() => {
 	* @var {Object} emblem list
 	*/
 	_emblems = {};
+	/**
+	* @var {Object|null} replay-scoped emblem list (isolated from live _emblems)
+	*/
+	_replayEmblems = null;
+	/**
+	* @var {number} generation counter to discard stale async replay emblem decodes
+	*/
+	_replayGeneration = 0;
 	/**
 	* @var {boolean} shortcut bar asked for guild skills before guild info arrived
 	*/
@@ -275213,13 +275265,22 @@ var init_Guild = __esmMin((() => {
 		static guild_id = -1;
 		/**
 		* Load a guild emblem from raw or compressed (.ebm) bytes (used by Replay).
+		* Isolated into a replay-scoped cache so recorded emblems never pollute live play.
 		*
 		* @param {number} guildId
 		* @param {number} version
 		* @param {Uint8Array} bytes
 		*/
 		static loadEmblemBuffer(guildId, version, bytes) {
-			applyGuildEmblemBytes(guildId, version, bytes);
+			if (_replayEmblems === null) _replayEmblems = {};
+			applyGuildEmblemBytes(guildId, version, bytes, _replayEmblems, _replayGeneration);
+		}
+		/**
+		* Discard all replay-scoped guild emblems and invalidate in-flight async decodes.
+		*/
+		static clearReplayEmblems() {
+			_replayEmblems = null;
+			_replayGeneration++;
 		}
 		/**
 		* Initialize engine
@@ -275316,6 +275377,17 @@ var init_Guild = __esmMin((() => {
 		*/
 		static requestGuildEmblem(guild_id, version, callback, onFailure) {
 			const failed = onFailure || function() {};
+			if (_replayEmblems !== null) {
+				const replayEmblem = _replayEmblems[guild_id];
+				if (replayEmblem && version <= replayEmblem.version) {
+					if (SessionStorage_default.Entity.GUID === guild_id) GuildEngine.guild_id = guild_id;
+					EntityManager.forEach((entity) => {
+						if (entity.GUID === guild_id) entity.setEntityGuildEmblem(replayEmblem.image, replayEmblem.gif);
+					});
+					callback(replayEmblem.image, replayEmblem.gif);
+					return;
+				}
+			}
 			if (!_emblems[guild_id]) _emblems[guild_id] = {
 				version: -1,
 				image: new Image(),
@@ -504683,6 +504755,12 @@ function onExitSuccess() {
 		_exitTimer = null;
 	}
 	if (PacketVerManager_default.value >= 20170315 && SessionStorage_default.WebToken) ShortCut_default.saveToServer();
+	if (typeof MapEngine.onReplayExit === "function") {
+		const onReplayExit = MapEngine.onReplayExit;
+		MapEngine.onReplayExit = null;
+		onReplayExit();
+	}
+	GuildEngine.clearReplayEmblems();
 	GuildEngine.guild_id = 0;
 	cleanGameUI();
 	SessionStorage_default.Achievement = null;
@@ -504728,6 +504806,12 @@ function onResurectionRequest() {
 function onRestartAnswer(pkt) {
 	if (!pkt.type) ChatBox_default.addText(DB.getMessage(502), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 	else {
+		if (typeof MapEngine.onReplayExit === "function") {
+			const onReplayExit = MapEngine.onReplayExit;
+			MapEngine.onReplayExit = null;
+			onReplayExit();
+		}
+		GuildEngine.clearReplayEmblems();
 		GuildEngine.guild_id = 0;
 		SessionStorage_default.Achievement = null;
 		SessionStorage_default.PCGoldTimer = null;
@@ -504977,6 +505061,12 @@ function onConfigUpdate(type, val) {
 */
 function onRestart() {
 	__vitePreloadThunk(() => Promise.resolve().then(() => (init_CharEngine(), CharEngine_exports)).then((m) => () => m.default.reload(() => {
+		if (typeof MapEngine.onReplayExit === "function") {
+			const onReplayExit = MapEngine.onReplayExit;
+			MapEngine.onReplayExit = null;
+			onReplayExit();
+		}
+		GuildEngine.clearReplayEmblems();
 		cleanGameUI();
 		MapRenderer.free();
 		Renderer.stop();
@@ -505374,8 +505464,10 @@ var init_MapEngine = __esmMin((() => {
 	/**
 	* Export
 	*/
+	MapEngine.onReplayExit = null;
 	MapEngine.exit = onExitSuccess;
 	MapEngine.cleanForReplayRestart = function cleanForReplayRestart() {
+		GuildEngine.clearReplayEmblems();
 		cleanGameUI();
 		Mouse.intersect = false;
 		UIManager.removeComponents();
@@ -513911,8 +514003,8 @@ var init_ReplayParser = __esmMin((() => {
 			for (const chunk of efstContainer.data) {
 				if (!chunk.data || chunk.data.byteLength < 4) continue;
 				const view = viewOf(chunk.data);
-				const id = view.getUint32(0, true);
-				if (id <= 0 || id > 3e3) continue;
+				const id = view.getInt32(0, true);
+				if (id < 0 || id > 3e3) continue;
 				if (chunk.data.byteLength >= 28) result.push({
 					id,
 					expiration: view.getUint32(4, true),
@@ -513974,10 +514066,11 @@ var init_ReplayParser = __esmMin((() => {
 			};
 			const parseItemStream = (chunk, targetArray) => {
 				if (!chunk.data || chunk.data.byteLength === 0) return;
+				const parsed = [];
 				let current = null;
 				const createEmptyItem = () => ({
 					itemType: null,
-					itemIndex: 0,
+					itemIndex: null,
 					location: 0,
 					wearState: 0,
 					qty: 1,
@@ -514008,8 +514101,8 @@ var init_ReplayParser = __esmMin((() => {
 					case ItemRecordTag.END_CHAIN:
 						if (current && current.itemId > 0) {
 							const itemType = current.itemType !== null && current.itemType !== void 0 ? current.itemType : inferItemType(current.itemId, current.wearState, current.refine, current.grade, chunk.id);
-							const idx = current.itemIndex > 0 ? current.itemIndex : targetArray.length + 2;
-							targetArray.push({
+							const idx = current.itemIndex;
+							parsed.push({
 								index: idx,
 								ITID: current.itemId,
 								count: current.qty > 0 ? current.qty : 1,
@@ -514056,7 +514149,7 @@ var init_ReplayParser = __esmMin((() => {
 						if (current) current.location = readU32At(tag.data) ?? 0;
 						break;
 					case ItemRecordTag.POS:
-						if (current) current.itemIndex = readU32At(tag.data) ?? readU16At(tag.data) ?? 0;
+						if (current) current.itemIndex = readU32At(tag.data) ?? readU16At(tag.data);
 						break;
 					case ItemRecordTag.WEAR_STATE:
 						if (current) current.wearState = readU32At(tag.data) ?? 0;
@@ -514124,6 +514217,18 @@ var init_ReplayParser = __esmMin((() => {
 							});
 						}
 					}
+				}
+				const usedIndices = new Set(targetArray.map((it) => it.index));
+				for (const item of parsed) if (item.index !== null) usedIndices.add(item.index);
+				let nextFallback = 2;
+				for (const item of parsed) {
+					if (item.index === null) {
+						while (usedIndices.has(nextFallback)) nextFallback++;
+						item.index = nextFallback;
+						item.slotIndex = nextFallback;
+						usedIndices.add(nextFallback);
+					}
+					targetArray.push(item);
 				}
 			};
 			const listTargets = {
@@ -514289,7 +514394,7 @@ function buildStateChange4Packet(statusId, aid, state = 1, totalMs = 0, remainMs
 	view.setInt32(25, vals[2] || 0, true);
 	return pkt;
 }
-var _euckrDecoder, ReplayPlayer;
+var _euckrDecoder, PERSISTENT_WINDOWS, ReplayPlayer;
 var init_ReplayPlayer = __esmMin((() => {
 	init_DBManager();
 	init_NetworkManager();
@@ -514322,6 +514427,41 @@ var init_ReplayPlayer = __esmMin((() => {
 	init_ReplayParser();
 	init_ReplaySocket();
 	_euckrDecoder = new TextDecoder("euc-kr");
+	/**
+	* Persistent game windows whose state is hydrated once for the session.
+	* Closing them during a replay must toggle visibility rather than calling remove(),
+	* which clears item/equip/skill/quest lists.
+	*/
+	PERSISTENT_WINDOWS = /* @__PURE__ */ new Set([
+		"BasicInfo",
+		"ChatBox",
+		"Inventory",
+		"Equipment",
+		"SwitchEquip",
+		"CartItems",
+		"Storage",
+		"WinStats",
+		"MiniMap",
+		"PartyFriends",
+		"ShortCut",
+		"QuickSlot",
+		"SkillList",
+		"Guild",
+		"WorldMap",
+		"Escape",
+		"Navigation",
+		"Quest",
+		"HomunInformations",
+		"MercenaryInformations",
+		"PetInformations",
+		"Clan",
+		"Bank",
+		"Achievement",
+		"AchievementTracing",
+		"Rodex",
+		"Roulette",
+		"CashShop"
+	]);
 	ReplayPlayer = class {
 		constructor() {
 			this.parser = null;
@@ -514359,6 +514499,7 @@ var init_ReplayPlayer = __esmMin((() => {
 			this._logicalTime = 0;
 			this._onTick = this.tick.bind(this);
 			this._animate = false;
+			this._rafId = null;
 		}
 		async load(file) {
 			this._setState(ReplayState.LOADING_REPLAY);
@@ -514403,6 +514544,8 @@ var init_ReplayPlayer = __esmMin((() => {
 			this.playing = false;
 			this.startTime = 0;
 			this.lastTickTime = Date.now();
+			if (typeof GuildEngine?.clearReplayEmblems === "function") GuildEngine.clearReplayEmblems();
+			MapEngine.onReplayExit = () => this.stop();
 			Network.setSocketFactory((host, port) => {
 				this.socket = new ReplaySocket(host, port);
 				return this.socket;
@@ -514455,8 +514598,14 @@ var init_ReplayPlayer = __esmMin((() => {
 			if (typeof MapEngine.exit === "function") MapEngine.exit();
 		}
 		stop() {
+			MapEngine.onReplayExit = null;
 			this.playing = false;
 			this._animate = false;
+			if (this._rafId !== null) {
+				cancelAnimationFrame(this._rafId);
+				this._rafId = null;
+			}
+			if (typeof GuildEngine?.clearReplayEmblems === "function") GuildEngine.clearReplayEmblems();
 			if (typeof Navigation_default?.setTargetCoordinatesText === "function") Navigation_default.setTargetCoordinatesText();
 			if (ReplayControl_default && ReplayControl_default.__loaded) ReplayControl_default.remove();
 			Network.setSocketFactory(null);
@@ -514646,7 +514795,6 @@ var init_ReplayPlayer = __esmMin((() => {
 			if (this._nameCardBuffer?.playerGuildId) {
 				SessionStorage_default.Entity.GUID = this._nameCardBuffer.playerGuildId;
 				SessionStorage_default.Entity.GEmblemVer = this._nameCardBuffer.playerEmblemVersion || 0;
-				SessionStorage_default.hasGuild = true;
 			}
 			const hp = s.hp !== void 0 ? s.hp : s.maxHp !== void 0 ? s.maxHp : 100;
 			const maxHp = s.maxHp !== void 0 ? s.maxHp : hp;
@@ -514701,11 +514849,12 @@ var init_ReplayPlayer = __esmMin((() => {
 			this._pushPacket(pkt);
 		}
 		tick() {
-			if (this._animate) requestAnimationFrame(this._onTick);
+			this._rafId = null;
 			const now = Date.now();
 			if (!this.socket || !this.socket.connected) {
 				if (this._state === ReplayState.PLAYING_PACKET_STREAM && this.startTime) this.startTime += now - this.lastTickTime;
 				this.lastTickTime = now;
+				if (this._animate && this._rafId === null) this._rafId = requestAnimationFrame(this._onTick);
 				return;
 			}
 			switch (this._state) {
@@ -514748,6 +514897,7 @@ var init_ReplayPlayer = __esmMin((() => {
 					break;
 				default: this.lastTickTime = now;
 			}
+			if (this._animate && this._rafId === null) this._rafId = requestAnimationFrame(this._onTick);
 		}
 		/**
 		* Drains initial data (Entities, FloorItems, GroundSkills) and hydrates Session/UI state.
@@ -514804,7 +514954,7 @@ var init_ReplayPlayer = __esmMin((() => {
 		_applyActorStatusChanges() {
 			if (!this._actorStatusChanges || this._actorStatusChanges.length === 0) return;
 			for (const sc of this._actorStatusChanges) {
-				if (!sc.aid || !sc.statusType) continue;
+				if (!sc.aid || sc.statusType === void 0 || sc.statusType === null || sc.statusType < 0 || sc.statusType === 65535) continue;
 				const pkt = buildStateChange4Packet(sc.statusType, sc.aid, 1, sc.duration, sc.remainingTime, [
 					sc.value1,
 					sc.value2,
@@ -514816,8 +514966,8 @@ var init_ReplayPlayer = __esmMin((() => {
 		_applyActiveSkillEffects() {
 			if (!this._efstListBuffer || this._efstListBuffer.length === 0) return;
 			for (const efst of this._efstListBuffer) {
-				const id = typeof efst === "number" ? efst : efst.id;
-				if (!id) continue;
+				const id = typeof efst === "number" ? efst : efst?.id;
+				if (id === void 0 || id === null || id < 0) continue;
 				const total = efst.totalDuration || 0;
 				const remain = efst.remainingDuration || (efst.expiration && efst.expiration !== 999999 ? efst.expiration : 0);
 				const vals = [
@@ -514935,6 +515085,16 @@ var init_ReplayPlayer = __esmMin((() => {
 		}
 		_applyNameCardsAndEmblems() {
 			if (!this._nameCardBuffer) return;
+			if (this._nameCardBuffer.playerGuildId) {
+				const guildId = this._nameCardBuffer.playerGuildId;
+				const emblemVer = this._nameCardBuffer.playerEmblemVersion || 0;
+				SessionStorage_default.hasGuild = true;
+				if (GuildEngine) GuildEngine.guild_id = guildId;
+				if (SessionStorage_default.Entity) {
+					SessionStorage_default.Entity.GUID = guildId;
+					SessionStorage_default.Entity.GEmblemVer = emblemVer;
+				}
+			}
 			const cards = this._nameCardBuffer.cards || [];
 			for (const card of cards) {
 				const entity = EntityManager.get(card.id);
@@ -514957,15 +515117,12 @@ var init_ReplayPlayer = __esmMin((() => {
 		}
 		_applyOpenWindows() {
 			if (this._openWindowsBuffer?.length > 0) for (const win of this._openWindowsBuffer) {
+				if (win.windowId === 187) continue;
 				const compName = WindowIdToComponent[win.windowId];
 				if (!compName) continue;
 				try {
 					const comp = UIManager.getComponent(compName);
-					if (comp) {
-						if (!comp.__active || !comp._host?.parentNode) comp.append();
-						else if (typeof comp.ui?.show === "function") comp.ui.show();
-						if (compName === "PlayerViewEquip") this._applyPlayerViewEquip();
-					}
+					if (comp) this._setWindowVisible(compName, comp, true);
 				} catch (e) {
 					replayLog(`[ReplayPlayer] Error opening window ${compName}:`, e);
 				}
@@ -515068,6 +515225,7 @@ var init_ReplayPlayer = __esmMin((() => {
 				replayLog("[Replay] Replay finished");
 				this.playing = false;
 				this._setState(ReplayState.REPLAY_FINISHED);
+				Network.setSocketFactory(null);
 				this._updateControlUI();
 			}
 		}
@@ -515185,6 +515343,37 @@ var init_ReplayPlayer = __esmMin((() => {
 				console.warn("[ReplayPlayer] Error handling replay event:", e);
 			}
 		}
+		_setWindowVisible(compName, comp, open) {
+			if (PERSISTENT_WINDOWS.has(compName)) {
+				if (open) {
+					if (!comp.__active || !comp._host?.parentNode) comp.append();
+					if (compName === "SwitchEquip" && typeof comp.setVisible === "function") {
+						comp.setVisible(true);
+						comp.focus?.();
+					} else if ((compName === "Guild" || compName === "Clan" || compName === "Navigation") && typeof comp.show === "function") comp.show();
+					else if (compName === "Equipment" && typeof comp.toggle === "function") {
+						if (comp._host?.style.display === "none") comp.toggle();
+						else comp.focus?.();
+					} else if (typeof comp.ui?.show === "function") {
+						comp.ui.show();
+						comp.focus?.();
+					}
+				} else if (comp.__active && comp._host?.parentNode) {
+					if (compName === "SwitchEquip" && typeof comp.setVisible === "function") comp.setVisible(false);
+					else if ((compName === "Guild" || compName === "Clan" || compName === "Navigation") && typeof comp.hide === "function") comp.hide();
+					else if (compName === "Equipment" && typeof comp.toggle === "function") {
+						if (comp._host?.style.display !== "none") comp.toggle();
+					} else if (typeof comp.ui?.hide === "function") comp.ui.hide();
+					else if (comp._host) comp._host.style.display = "none";
+				}
+				return;
+			}
+			if (open) {
+				if (!comp.__active || !comp._host?.parentNode) comp.append();
+				else if (typeof comp.ui?.show === "function") comp.ui.show();
+				if (compName === "PlayerViewEquip") this._applyPlayerViewEquip();
+			} else if (comp.__active || comp._host?.parentNode) comp.remove();
+		}
 		_toggleWindowById(windowId, open) {
 			if (windowId === 187) return;
 			const compName = WindowIdToComponent[windowId];
@@ -515192,10 +515381,7 @@ var init_ReplayPlayer = __esmMin((() => {
 			try {
 				const comp = UIManager.getComponent(compName);
 				if (!comp) return;
-				if (open) {
-					if (!comp.__active || !comp._host?.parentNode) comp.append();
-					else if (comp.ui && typeof comp.ui.show === "function") comp.ui.show();
-				} else if (comp.__active || comp._host?.parentNode) comp.remove();
+				this._setWindowVisible(compName, comp, open);
 			} catch (e) {
 				replayLog(`[ReplayEvent] Window toggle error for ${compName} (${windowId}):`, e);
 			}

@@ -149057,6 +149057,17 @@ var init_SoundManager = __esmMin((() => {
 				});
 			});
 		}
+		/**
+		* Sync runtime SFX volume with persisted/restored Preferences without writing to storage.
+		*/
+		static syncVolumeFromPreferences() {
+			this.volume = Audio_default.Sound.play ? Math.min(Audio_default.Sound.volume, 1) : 0;
+			Object.keys(_sounds).forEach((key) => {
+				_sounds[key].instances.forEach((instance) => {
+					instance.gain.gain.value = Math.min(instance.vol * this.volume, 1);
+				});
+			});
+		}
 	};
 }));
 // src/Audio/BGM.js
@@ -149143,6 +149154,7 @@ var init_BGM = __esmMin((() => {
 			if (!url.match(/^(blob|data):/)) url = url.replace(/mp3$/i, BGM.extension);
 			const targetTime = BGM.cache.filename === BGM.filename ? BGM.cache.currentTime : 0;
 			BGM.audio.src = url;
+			BGM.volume = Audio_default.BGM.volume;
 			BGM.audio.volume = BGM.volume;
 			BGM.audio.currentTime = targetTime;
 			const playPromise = BGM.audio.play();
@@ -149171,6 +149183,13 @@ var init_BGM = __esmMin((() => {
 			Audio_default.BGM.volume = volume;
 			Audio_default.save();
 			BGM.audio.volume = volume;
+		}
+		/**
+		* Sync runtime BGM volume with persisted/restored Preferences without writing to storage.
+		*/
+		static syncVolumeFromPreferences() {
+			BGM.volume = Audio_default.BGM.volume;
+			if (BGM.audio) BGM.audio.volume = BGM.volume;
 		}
 	};
 }));
@@ -250398,6 +250417,9 @@ var init_StatusIcons$1 = __esmMin((() => {
 	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n\r\n#StatusIcons .state .pie {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 32px;\r\n	height: 32px;\r\n	pointer-events: none;\r\n	contain: strict;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
 }));
 // src/UI/Components/StatusIcons/StatusIcons.js
+function getSceneTick$2() {
+	return SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick || Date.now();
+}
 function loadStatusIcon(index) {
 	const tkmVariant = SessionStorage_default.Entity && DB.isTaeKwon(SessionStorage_default.Entity._job) && TKM_ICON_OVERRIDE[index] || null;
 	const iconName = tkmVariant || StatusInfo[index].icon;
@@ -250522,7 +250544,7 @@ function createElement(index) {
 				if (_status[index]) {
 					_status[index]._hovered = true;
 					_hoveredStatus = _status[index];
-					updateStatusTime(_status[index], SessionStorage_default.getReplayNow(Renderer.sceneTick || Renderer.tick || Date.now()));
+					updateStatusTime(_status[index], getSceneTick$2());
 				}
 			});
 			state.addEventListener("mouseleave", () => {
@@ -250729,7 +250751,7 @@ var init_StatusIcons = __esmMin((() => {
 			return;
 		}
 		if (!(index in _status)) createElement(index);
-		const now = SessionStorage_default.getReplayNow(Renderer.sceneTick || Renderer.tick || Date.now());
+		const now = getSceneTick$2();
 		_status[index].start = now;
 		_status[index].end = now + life;
 		_status[index].total = total > 0 ? total : life;
@@ -357722,7 +357744,7 @@ function setFootprintHook(hook) {
 }
 function render$6(modelView, projection, tick) {
 	const prevTick = _frameTick;
-	_frameTick = tick || Date.now();
+	_frameTick = tick || SessionStorage_default.getReplayNow();
 	try {
 		const perfOn = PerfProbe.enabled;
 		const logicT0 = perfOn ? performance.now() : 0;
@@ -357967,7 +357989,7 @@ function renderAsuraOutline(entity, layers, spr, pal, files, _position) {
 		color[2],
 		color[3]
 	];
-	const age = Math.floor(((_frameTick || Date.now()) - entity._asuraStart) / (1e3 / 60));
+	const age = Math.floor(((_frameTick || SessionStorage_default.getReplayNow()) - entity._asuraStart) / (1e3 / 60));
 	color[0] = 55 / 255;
 	color[1] = 55 / 255;
 	color[2] = 1;
@@ -358053,7 +358075,7 @@ function renderSecondBody(entity, layers, spr, pal, files, type, _position, opti
 			lastTick: 0
 		};
 		const trail = entity._trailData[type];
-		const now = _frameTick || Date.now();
+		const now = _frameTick || SessionStorage_default.getReplayNow();
 		const interval = entity.isFastMoving ? 30 : blurType === 3 || blurType === 5 ? 560 : 80;
 		const maxLen = blurType === 4 ? 1 : GraphicsSettings.performanceMode ? Math.floor(trailLength / 2) : trailLength;
 		let shouldCapture = false;
@@ -358214,7 +358236,7 @@ function calcAnimation(entity, act, type, tick, baseDelay) {
 		const motionSpeed = typeof entity._bodyActionRawSpeed === "number" && entity._bodyActionRawSpeed > 0 ? entity._bodyActionRawSpeed : getRawActionSpeed$1(act);
 		const distFactor = entity.objecttype === entity.constructor.TYPE_CART ? CART_DIST_TO_MOTION : WALK_DIST_TO_MOTION;
 		let phase;
-		const nowTick = _frameTick || Date.now();
+		const nowTick = _frameTick || SessionStorage_default.getReplayNow();
 		if (!(entity.walk._motionPhaseTick === nowTick && typeof entity.walk._motionPhase === "number") || type === "body") {
 			phase = entity.walk.dist * distFactor / motionSpeed;
 			entity.walk._motionPhase = phase;
@@ -358341,7 +358363,7 @@ function renderLayer(layer, spr, pal, size, pos, type, isBlendModeOne) {
 		SpriteRenderer.color[2] = layer.color[2] * this.effectColor[2];
 		SpriteRenderer.color[3] = layer.color[3] * this.effectColor[3];
 		if (type === "robe") {
-			const robeAlpha = RobeLayer_default.robeAlpha(this.robe, _frameTick || Date.now());
+			const robeAlpha = RobeLayer_default.robeAlpha(this.robe, _frameTick || SessionStorage_default.getReplayNow());
 			if (robeAlpha !== null) SpriteRenderer.color[3] = robeAlpha / 255 * this.effectColor[3];
 		}
 	} else {
@@ -358350,7 +358372,7 @@ function renderLayer(layer, spr, pal, size, pos, type, isBlendModeOne) {
 		SpriteRenderer.color[2] = layer.color[2];
 		SpriteRenderer.color[3] = layer.color[3];
 	}
-	if (this.remove_tick && type !== "shadow") SpriteRenderer.color[3] *= 1 - ((_frameTick || Date.now()) - this.remove_tick) / this.remove_delay;
+	if (this.remove_tick && type !== "shadow") SpriteRenderer.color[3] *= 1 - ((_frameTick || SessionStorage_default.getReplayNow()) - this.remove_tick) / this.remove_delay;
 	SpriteRenderer.angle = layer.angle;
 	SpriteRenderer.size[0] = width;
 	SpriteRenderer.size[1] = height;
@@ -358388,6 +358410,7 @@ var init_EntityRender = __esmMin((() => {
 	init_MouseEventHandler();
 	init_Ground();
 	init_Altitude();
+	init_SessionStorage();
 	init_DBManager();
 	init_Graphics();
 	init_Map();
@@ -358636,7 +358659,7 @@ var init_EntityRender = __esmMin((() => {
 			const Entity = this.constructor;
 			_position[0] = 0;
 			_position[1] = 0;
-			const now = _frameTick || Date.now();
+			const now = _frameTick || SessionStorage_default.getReplayNow();
 			if (animation.save && animation.delay < now) this.setAction(animation.save);
 			if (this.gr2) return;
 			const action = this.action < 0 ? this.ACTION.IDLE : this.action;
@@ -358825,7 +358848,7 @@ var init_EntityRender = __esmMin((() => {
 			const sliceStart = typeof entity.animation.startFrame === "number" ? entity.animation.startFrame : entity.animation.frame;
 			const sliceLength = entity.animation.length;
 			const baseSpeed = act.actions[0] ? getRawActionSpeed$1(act.actions[0]) : 0;
-			const now = _frameTick || Date.now();
+			const now = _frameTick || SessionStorage_default.getReplayNow();
 			let animation_id = calcAnimation(entity, action, type, Math.max(0, now - entity.animation.tick), baseSpeed);
 			if (entity.headDir > 0 && type !== "body" && type !== "shadow" && entity.objecttype === entity.constructor.TYPE_PC && (entity.action === entity.ACTION.IDLE || entity.action === entity.ACTION.SIT) && !entity.animation.sequence && entity.headDir >= action.animations.length) return;
 			if (type === "head" && files !== entity.files.head || type === "robe") {
@@ -371944,6 +371967,9 @@ var init_WaterfallEffect = __esmMin((() => {
 	WaterfallEffect.needInit = true;
 }));
 // src/Renderer/EffectManager.js
+function getSceneTick$1() {
+	return typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick;
+}
 function isEffectOwnerAlive(effect) {
 	const init = effect._Params && effect._Params.Init;
 	if (!init || init.ownerAID == null && !init.ownerEntity) return true;
@@ -371995,7 +372021,7 @@ function PrepareInit(callParams) {
 		otherPosition: null
 	};
 	Object.assign(Params, callParams);
-	if (!Params.startTick) Params.startTick = Renderer.tick;
+	if (!Params.startTick) Params.startTick = getSceneTick$1();
 	Params.ownerEntity = callParams.ownerEntity || EntityManager.get(Params.ownerAID);
 	Params.otherEntity = callParams.otherEntity || EntityManager.get(Params.otherAID);
 	return Params;
@@ -372098,10 +372124,11 @@ function repeatEffect(effect) {
 	let restartTick = false, RepeatParams, EF_Inst_Par;
 	if (!Params || !Params.Inst) return 0;
 	if ((Params.Inst.persistent || Params.Inst.repeatEnd) && !effect._AlreadyRepeated) {
-		if (Params.Inst.duration && Params.Inst.duration > 0 && Renderer.tick > Params.Inst.endTick + Params.Inst.repeatDelay) {
+		const sceneTick = getSceneTick$1();
+		if (Params.Inst.duration && Params.Inst.duration > 0 && sceneTick > Params.Inst.endTick + Params.Inst.repeatDelay) {
 			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > Params.Inst.endTick + Params.Inst.repeatDelay) restartTick = Params.Inst.endTick + Params.Inst.repeatDelay;
 		} else if (effect.needCleanUp) {
-			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > Renderer.tick + Params.Inst.repeatDelay) restartTick = Renderer.tick + Params.Inst.repeatDelay;
+			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > sceneTick + Params.Inst.repeatDelay) restartTick = sceneTick + Params.Inst.repeatDelay;
 		}
 		if (restartTick) {
 			EF_Inst_Par = {
@@ -372625,7 +372652,7 @@ var init_EffectManager = __esmMin((() => {
 		static spamSkillZone(unit_id, xPos, yPos, uid, creatorUid, level, range) {
 			noteSkillUnit(unit_id);
 			if (!Map_default.effect) return;
-			if (unit_id === SkillUnitConst_default.UNT_USED_TRAPS) EffectManager.playUnitModel(uid, Renderer.tick);
+			if (unit_id === SkillUnitConst_default.UNT_USED_TRAPS) EffectManager.playUnitModel(uid, getSceneTick$1());
 			if (!drawsSkillUnit(unit_id)) return;
 			const clientDraws = drawsSkillObject(unit_id);
 			if (!clientDraws && !(unit_id in SkillUnit)) return;
@@ -372653,8 +372680,9 @@ var init_EffectManager = __esmMin((() => {
 			if (clientDraws) {
 				bindRagEffects(EffectManager);
 				const creator = creatorUid ? EntityManager.get(creatorUid) : null;
+				const sceneTick = getSceneTick$1();
 				onSkillStandEntry(unit_id, level, actorFor(entity), creator ? actorFor(creator) : null);
-				if (processesSkillObject(unit_id)) EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, Renderer.tick), {
+				if (processesSkillObject(unit_id)) EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, sceneTick), {
 					Init: { ownerAID: uid },
 					Inst: { position: entity.position }
 				});
@@ -372662,13 +372690,14 @@ var init_EffectManager = __esmMin((() => {
 					effectId: SkillUnitModel[unit_id],
 					ownerAID: uid,
 					position: entity.position,
-					startTick: Renderer.tick,
+					startTick: sceneTick,
 					persistent: true,
 					duration: -1,
 					otherAID: creatorUid
 				});
 				return;
 			}
+			const sceneTick = getSceneTick$1();
 			effectIds.forEach((effectId) => {
 				const EF_Init_Par = {
 					effectId,
@@ -372678,7 +372707,7 @@ var init_EffectManager = __esmMin((() => {
 						yPos,
 						Altitude.getCellHeight(xPos, yPos)
 					],
-					startTick: Renderer.tick,
+					startTick: sceneTick,
 					persistent,
 					duration: -1,
 					otherAID: creatorUid,
@@ -372909,7 +372938,7 @@ var init_EffectManager = __esmMin((() => {
 			if (center && gridSizes && gridSizes.length) {
 				const size = gridSizes[Math.min(level, gridSizes.length) - 1];
 				const step = SkillEffect[skillId].successEffectGridStep || 0;
-				const start = tick || Renderer.tick;
+				const start = tick || getSceneTick$1();
 				const [x, y, z] = center.position;
 				shuffledGrid(size).forEach(([dx, dy], k) => {
 					gridIds.forEach((entry) => {
@@ -372932,7 +372961,7 @@ var init_EffectManager = __esmMin((() => {
 			const spinIds = SkillEffect[skillId].successEffectSpinSets;
 			const spinAt = spinIds ? EntityManager.get(destAID) || EntityManager.get(srcAID) : null;
 			if (spinAt) {
-				const start = tick || Renderer.tick;
+				const start = tick || getSceneTick$1();
 				const [x, y, z] = spinAt.position;
 				spinSets(spinIds.length).forEach(({ set, turn, slot }) => {
 					EffectManager.spam({
@@ -373000,10 +373029,11 @@ var init_EffectManager = __esmMin((() => {
 			if (effectId === null || !srcAID) return;
 			const own = SkillEffect[skillId] && SkillEffect[skillId].damageEffectIdOnCaster;
 			if (own != null && (Array.isArray(own) ? own : [own]).includes(effectId)) return;
+			const startTick = typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay && tick === Renderer.tick ? getSceneTick$1() : tick;
 			EffectManager.spam({
 				effectId,
 				ownerAID: srcAID,
-				startTick: tick,
+				startTick,
 				otherAID: destAID
 			});
 		}
@@ -373120,7 +373150,7 @@ var init_EffectManager = __esmMin((() => {
 		static spamSkillCast(skillId, destAID, tick, srcAID, castTime) {
 			let effects, EF_Init_Par;
 			if (!(skillId in SkillEffect)) return;
-			const startTick = tick || Renderer.tick;
+			const startTick = tick || getSceneTick$1();
 			const castEndTick = castTime > 0 ? startTick + castTime : 0;
 			if (SkillEffect[skillId].beginCastEffectId && !drawsCastEffects(skillId)) {
 				effects = Array.isArray(SkillEffect[skillId].beginCastEffectId) ? SkillEffect[skillId].beginCastEffectId : [SkillEffect[skillId].beginCastEffectId];
@@ -383751,6 +383781,7 @@ var init_Renderer = __esmMin((() => {
 			if (!arguments.length) {
 				this.renderCallbacks.length = 0;
 				this.rendering = false;
+				this.sceneTick = 0;
 				MemoryManager.setTick(0);
 				Thread.setBudgeted(false);
 				try {
@@ -450956,9 +450987,10 @@ function flushPreengageMove(entity, previousAction) {
 function setAction(option) {
 	const anim = this.animation;
 	if (this.natureProtection && option.action !== this.ACTION.DIE) return;
+	const now = SessionStorage_default.getReplayNow();
 	if (option.delay) {
-		const targetDelay = option.delay < 1e9 ? Date.now() + option.delay : option.delay;
-		if (targetDelay > Date.now()) {
+		const targetDelay = option.delay < 1e9 ? now + option.delay : option.delay;
+		if (targetDelay > now) {
 			anim.delay = targetDelay;
 			option.delay = 0;
 			anim.save = option;
@@ -450992,7 +451024,7 @@ function setAction(option) {
 	const willWalk = newAction === this.ACTION.WALK;
 	if (wasWalking && !willWalk && !this.isFastMoving && this.walk && this.walk.total > 0 && this.objecttype !== this.constructor.TYPE_FALCON && this.objecttype !== this.constructor.TYPE_WUG) this.resetRoute();
 	this.action = newAction;
-	anim.tick = Date.now() + 0;
+	anim.tick = now + 0;
 	anim.delay = 0;
 	anim.frame = option.frame || 0;
 	anim.startFrame = anim.frame;
@@ -451079,7 +451111,7 @@ function setState(state, resetPosition = true, option = null) {
 				this.damageDestX = this.position[0];
 				this.damageDestY = this.position[1];
 			}
-			this.damageStartTick = Date.now();
+			this.damageStartTick = SessionStorage_default.getReplayNow();
 			this.setAction({
 				action: this.ACTION.HURT,
 				frame: 0,
@@ -455570,7 +455602,7 @@ var init_Entity$1 = __esmMin((() => {
 			switch (type) {
 				case Entity.VT.OUTOFSIGHT:
 					this.clean();
-					this.remove_tick = +Date.now();
+					this.remove_tick = +SessionStorage_default.getReplayNow();
 					this.remove_delay = 1e3;
 					break;
 				case Entity.VT.DEAD:
@@ -455587,14 +455619,14 @@ var init_Entity$1 = __esmMin((() => {
 						});
 						if (!is_pc && !is_wug) {
 							this.clean();
-							this.remove_tick = +Date.now();
+							this.remove_tick = +SessionStorage_default.getReplayNow();
 							this.remove_delay = 5e3;
 						}
 					}
 					break;
 				default:
 					this.clean();
-					this.remove_tick = Date.now();
+					this.remove_tick = SessionStorage_default.getReplayNow();
 					this.remove_delay = 0;
 			}
 		}
@@ -483590,6 +483622,9 @@ function readyAtDeadline(entity, pose) {
 		next: false
 	});
 }
+function getSceneTick() {
+	return SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick || Date.now();
+}
 /**
 * The skill's default action: the attack action for the Doram and the Druids, the
 * Monk's stand, else the skill action
@@ -483599,9 +483634,10 @@ function readyAtDeadline(entity, pose) {
 * @return {object} the action option
 */
 function defaultSkillAction(entity, pkt) {
-	if (DB.isDoram(entity.job) || skillActionBase(entity._job) === "ATTACK2") return SkillAction["DEFAULT_DORAM"](entity, Renderer.tick, pkt);
-	if (DB.isMonk(entity.job)) return SkillAction["DEFAULT_MONK"](entity, Renderer.tick, pkt);
-	return SkillAction["DEFAULT"](entity, Renderer.tick, pkt);
+	const sceneTick = getSceneTick();
+	if (DB.isDoram(entity.job) || skillActionBase(entity._job) === "ATTACK2") return SkillAction["DEFAULT_DORAM"](entity, sceneTick, pkt);
+	if (DB.isMonk(entity.job)) return SkillAction["DEFAULT_MONK"](entity, sceneTick, pkt);
+	return SkillAction["DEFAULT"](entity, sceneTick, pkt);
 }
 function onEntityAction(pkt) {
 	if (pkt.damage === -3e4) return;
@@ -483672,7 +483708,7 @@ function onEntityAction(pkt) {
 							effectId: "ef_arrow_projectile",
 							ownerAID: dstEntity.GID,
 							otherAID: srcEntity.GID,
-							startTick: Renderer.tick + bow.releaseMs,
+							startTick: getSceneTick() + bow.releaseMs,
 							otherPosition: srcEntity.position
 						};
 						EffectManager.spam(EF_Init_Par);
@@ -483690,7 +483726,7 @@ function onEntityAction(pkt) {
 						effectId: AE.PROJECTILE[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: Renderer.tick + launchDelayMs,
+						startTick: getSceneTick() + launchDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -483699,7 +483735,7 @@ function onEntityAction(pkt) {
 						effectId: AE.SPAWN[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: Renderer.tick + hitDelayMs,
+						startTick: getSceneTick() + hitDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -483709,17 +483745,18 @@ function onEntityAction(pkt) {
 			if (dstEntity) {
 				srcEntity.faceTo(dstEntity.position[0], dstEntity.position[1]);
 				onEntityWillBeHitSub(pkt, dstEntity);
+				const sceneTick = getSceneTick();
 				if (pkt.action == 0 && pkt.damage == 0 && pkt.leftDamage == 0 && dstEntity.isGuard) {
 					const EF_Init_Par = {
 						effectId: EffectConst_default.EF_GUARD,
 						ownerAID: pkt.targetGID,
-						startTick: Renderer.tick + pkt.attackMT
+						startTick: sceneTick + pkt.attackMT
 					};
 					EffectManager.spam(EF_Init_Par);
 				}
 				target = pkt.damage ? dstEntity : srcEntity;
 				if (srcEntity.GID !== dstEntity.GID) {
-					const baseTick = Renderer.tick + pkt.attackMT;
+					const baseTick = sceneTick + pkt.attackMT;
 					const isCrit = pkt.action === 10 || pkt.action === 13;
 					const count = pkt.count || 1;
 					const spawnAttackHit = (startTick) => {
@@ -483748,8 +483785,8 @@ function onEntityAction(pkt) {
 					case 10: type = Damage.TYPE.CRIT;
 					case 0:
 					case 4:
-						Damage.add(pkt.damage, target, Renderer.tick + pkt.attackMT, srcWeapon, type, spColor);
-						if (pkt.leftDamage) Damage.add(pkt.leftDamage, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, type, spColor);
+						Damage.add(pkt.damage, target, sceneTick + pkt.attackMT, srcWeapon, type, spColor);
+						if (pkt.leftDamage) Damage.add(pkt.leftDamage, target, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, type, spColor);
 						break;
 					case 13: type = Damage.TYPE.CRIT;
 					case 8:
@@ -483759,28 +483796,28 @@ function onEntityAction(pkt) {
 						const perHit = Math.trunc(pkt.damage / hits);
 						if (!pkt.leftDamage && perHit > 0) {
 							for (let hit = 0; hit < hits; ++hit) {
-								const tick = Renderer.tick + pkt.attackMT + hit * C_MULTIHIT_DELAY;
+								const tick = sceneTick + pkt.attackMT + hit * C_MULTIHIT_DELAY;
 								if (isMobTarget && hits > 1) Damage.add(perHit * (hit + 1), dstEntity, tick, srcWeapon, Damage.TYPE.COMBO | (hit + 1 === hits ? Damage.TYPE.COMBO_FINAL : 0), spColor);
 								Damage.add(perHit, target, tick, srcWeapon, type, spColor);
 							}
 							break;
 						}
 						if ((dstEntity.objecttype === Entity.TYPE_MOB || dstEntity.objecttype === Entity.TYPE_NPC_ABR || dstEntity.objecttype === Entity.TYPE_NPC_BIONIC) && pkt.damage > 0) {
-							if (pkt.damage > 1) Damage.add(pkt.damage / 2, dstEntity, Renderer.tick + pkt.attackMT, srcWeapon, Damage.TYPE.COMBO, spColor);
+							if (pkt.damage > 1) Damage.add(pkt.damage / 2, dstEntity, sceneTick + pkt.attackMT, srcWeapon, Damage.TYPE.COMBO, spColor);
 							if (pkt.leftDamage) {
-								Damage.add(pkt.damage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, Damage.TYPE.COMBO, spColor);
-								Damage.add(pkt.damage + pkt.leftDamage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL, spColor);
-							} else Damage.add(pkt.damage, dstEntity, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL, spColor);
+								Damage.add(pkt.damage, dstEntity, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, Damage.TYPE.COMBO, spColor);
+								Damage.add(pkt.damage + pkt.leftDamage, dstEntity, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL, spColor);
+							} else Damage.add(pkt.damage, dstEntity, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, Damage.TYPE.COMBO | Damage.TYPE.COMBO_FINAL, spColor);
 						}
 						let div = 1;
 						if (pkt.damage > 1) {
 							div = 2;
-							Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT, srcWeapon, type, spColor);
+							Damage.add(pkt.damage / div, target, sceneTick + pkt.attackMT, srcWeapon, type, spColor);
 						}
 						if (pkt.leftDamage) {
-							Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, type, spColor);
-							Damage.add(pkt.leftDamage, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, type, spColor);
-						} else Damage.add(pkt.damage / div, target, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, type, spColor);
+							Damage.add(pkt.damage / div, target, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY / 2, srcWeapon, type, spColor);
+							Damage.add(pkt.leftDamage, target, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * 1.75, srcWeapon, type, spColor);
+						} else Damage.add(pkt.damage / div, target, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY, srcWeapon, type, spColor);
 						break;
 					}
 					case 11: dstEntity.attachments.add({
@@ -484152,14 +484189,14 @@ function onEntityUseSkill(pkt) {
 			});
 		} else if (pkt.SKID in SkillAction) {
 			const action = SkillAction[pkt.SKID];
-			if (action) srcEntity.setAction(action(srcEntity, Renderer.tick, pkt));
+			if (action) srcEntity.setAction(action(srcEntity, getSceneTick(), pkt));
 		} else if (!playSkillClassPose(srcEntity, pkt.SKID)) srcEntity.setAction(defaultSkillAction(srcEntity, pkt));
 	}
 	if (dstEntity) {
 		if (srcEntity && dstEntity !== srcEntity) srcEntity.faceTo(dstEntity.position[0], dstEntity.position[1]);
 		if (pkt.SKID === SkillConst_default.HT_SPRINGTRAP && srcEntity && srcEntity.falcon) srcEntity.falcon.triggerCompanionAttack(dstEntity.position[0], dstEntity.position[1], dstEntity.position[2]);
 		if (pkt.SKID === SkillConst_default.AL_HEAL || pkt.SKID === SkillConst_default.AB_HIGHNESSHEAL || pkt.SKID === SkillConst_default.AB_CHEAL) {
-			Damage.add(pkt.level, dstEntity, Renderer.tick, null, Damage.TYPE.HEAL);
+			Damage.add(pkt.level, dstEntity, getSceneTick(), null, Damage.TYPE.HEAL);
 			if (!handlesSkill(pkt.SKID)) SoundManager.playPosition("_heal_effect.wav", dstEntity.position);
 		}
 		if (pkt.SKID === SkillConst_default.RG_STEALCOIN) ChatBox_default.addText("You got " + pkt.level + " zeny.", ChatBox_default.TYPE.BLUE, ChatBox_default.FILTER.ITEM);
@@ -484244,7 +484281,7 @@ function onEntityUseSkillToAttack(pkt) {
 			let actionOption = null;
 			if (pkt.SKID in SkillAction) {
 				const action = SkillAction[pkt.SKID];
-				if (action) actionOption = action(srcEntity, Renderer.tick, pkt);
+				if (action) actionOption = action(srcEntity, getSceneTick(), pkt);
 			} else if (playSkillClassPose(srcEntity, pkt.SKID)) startedSkillAction = true;
 			else actionOption = defaultSkillAction(srcEntity, pkt);
 			if (actionOption) {
@@ -484294,9 +484331,10 @@ function onEntityUseSkillToAttack(pkt) {
 				else if (!(isCombo && clientBlue)) Damage.add(pkt.damage / pkt.count, target, startTick, srcWeapon);
 				if (isCombo) Damage.add(pkt.damage / pkt.count * (i + 1), target, startTick, srcWeapon, (isBlueCombo || clientBlue ? Damage.TYPE.COMBO_B : Damage.TYPE.COMBO) | (i + 1 === pkt.count ? Damage.TYPE.COMBO_FINAL : 0));
 			};
-			for (let i = 0; i < pkt.count; ++i) if (!clientHits) EffectManager.spamSkillBeforeHit(pkt.SKID, pkt.targetID, Renderer.tick + C_MULTIHIT_DELAY * i, pkt.AID);
+			const sceneTick = getSceneTick();
+			for (let i = 0; i < pkt.count; ++i) if (!clientHits) EffectManager.spamSkillBeforeHit(pkt.SKID, pkt.targetID, sceneTick + C_MULTIHIT_DELAY * i, pkt.AID);
 			if (clientHits) clientDamage = addDamage;
-			else for (let i = 0; i < pkt.count; ++i) addDamage(i, Renderer.tick + pkt.attackMT + C_MULTIHIT_DELAY * i);
+			else for (let i = 0; i < pkt.count; ++i) addDamage(i, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * i);
 			if (srcEntity && !clientHits && HANDLED.damage.includes(pkt.SKID)) for (let i = 0; i < pkt.count; ++i) Events.setTimeout(() => {
 				bindRagEffects(EffectManager);
 				onSkillDamage(pkt.SKID, srcEntity, dstEntity, i);
@@ -484304,7 +484342,7 @@ function onEntityUseSkillToAttack(pkt) {
 		} else if (typeof pkt.xPos === "number" && typeof pkt.yPos === "number" && (pkt.xPos !== 0 || pkt.yPos !== 0)) {
 			const pushedEntity = dstEntity || srcEntity;
 			if (pushedEntity) pushedEntity.queueDamage({
-				time: Date.now() + (pkt.attackMT || 0),
+				time: SessionStorage_default.getReplayNow() + (pkt.attackMT || 0),
 				damage: 0,
 				isEndure: true,
 				cellX: pkt.xPos,
@@ -484321,6 +484359,7 @@ function onEntityUseSkillToAttack(pkt) {
 		onNotifySkill(pkt.SKID, pkt.level, srcEntity || null, dstEntity);
 	}
 	const clientSkill = handlesSkill(pkt.SKID);
+	const skillSceneTick = getSceneTick();
 	if (clientSkill) {
 		bindRagEffects(EffectManager);
 		const schedule = (callback, delay) => Events.setTimeout(callback, delay);
@@ -484333,21 +484372,21 @@ function onEntityUseSkillToAttack(pkt) {
 			if (hitDelays && hitDelays.blue && dstEntity && dstEntity.objecttype !== Entity.TYPE_PC) clientBlue = true;
 		} else {
 			unitSkillMessage(pkt, dstEntity || null, schedule);
-			EffectManager.playUnitModel(pkt.AID, Renderer.tick);
+			EffectManager.playUnitModel(pkt.AID, skillSceneTick);
 		}
 		if (clientDamage) {
 			const first = hitDelays && hitDelays.length ? hitDelays : [pkt.attackMT];
 			for (let i = 0; i < pkt.count; ++i) {
 				const delay = i < first.length ? first[i] : first[first.length - 1] + C_MULTIHIT_DELAY * (i - first.length + 1);
-				clientDamage(i, Renderer.tick + delay);
+				clientDamage(i, skillSceneTick + delay);
 			}
 		}
 	}
-	if (!clientSkill) EffectManager.spamSkillDamage(pkt.SKID, pkt.targetID, Renderer.tick, pkt.AID, void 0, pkt.count);
+	if (!clientSkill) EffectManager.spamSkillDamage(pkt.SKID, pkt.targetID, skillSceneTick, pkt.AID, void 0, pkt.count);
 	if (srcEntity) EffectManager.spamSkillMotion(pkt.SKID, pkt.AID, pkt.targetID, Renderer.tick, pkt.action, pkt.level, !!dstEntity);
 	if (srcEntity && dstEntity && pkt.action != SkillAction$1.SPLASH && !clientSkill) {
-		EffectManager.spamSkillRelease(pkt.SKID, pkt.targetID, Renderer.tick, pkt.AID);
-		EffectManager.spamSkill(pkt.SKID, pkt.targetID, null, Renderer.tick + pkt.attackMT, pkt.AID);
+		EffectManager.spamSkillRelease(pkt.SKID, pkt.targetID, skillSceneTick, pkt.AID);
+		EffectManager.spamSkill(pkt.SKID, pkt.targetID, null, skillSceneTick + pkt.attackMT, pkt.AID);
 	}
 }
 /**
@@ -485162,7 +485201,7 @@ function onEntityWillBeHitSub(pkt, dstEntity) {
 	const hasKnockback = typeof pkt.xPos === "number" && typeof pkt.yPos === "number" && (pkt.xPos !== 0 || pkt.yPos !== 0);
 	if ((hasDamage || hasKnockback) && !isLucky) {
 		const count = pkt.count || 1;
-		const baseNow = Date.now();
+		const baseNow = SessionStorage_default.getReplayNow();
 		const attackMT = pkt.attackMT || 0;
 		const attackedMT = typeof pkt.attackedMT === "number" ? pkt.attackedMT : AVG_ATTACKED_SPEED;
 		const cellX = hasKnockback ? pkt.xPos : -1;
@@ -485267,7 +485306,7 @@ function processBlockStatus(entity, pkt) {
 */
 function setSoulLink(entity, on) {
 	if (entity === SessionStorage_default.Entity) ScreenEffectManager.setNight(on);
-	entity._asuraStart = on ? Date.now() : null;
+	entity._asuraStart = on ? SessionStorage_default.getReplayNow() : null;
 }
 function EntityEngine() {
 	Network.hookPacket(PACKET.ZC.NOTIFY_STANDENTRY, onEntitySpam);
@@ -504821,6 +504860,8 @@ function onExitSuccess() {
 	Mouse.intersect = false;
 	UIManager.removeComponents();
 	Preferences.endReplayIsolation();
+	BGM.syncVolumeFromPreferences();
+	SoundManager.syncVolumeFromPreferences();
 	SessionStorage_default.resetReplayClock();
 	Network.close();
 	Renderer.stop();
@@ -505125,6 +505166,8 @@ function onRestart() {
 		GuildEngine.clearReplayEmblems();
 		cleanGameUI();
 		Preferences.endReplayIsolation();
+		BGM.syncVolumeFromPreferences();
+		SoundManager.syncVolumeFromPreferences();
 		SessionStorage_default.resetReplayClock();
 		MapRenderer.free();
 		Renderer.stop();
@@ -505532,6 +505575,8 @@ var init_MapEngine = __esmMin((() => {
 		Mouse.intersect = false;
 		UIManager.removeComponents();
 		Preferences.endReplayIsolation();
+		BGM.syncVolumeFromPreferences();
+		SoundManager.syncVolumeFromPreferences();
 		SessionStorage_default.resetReplayClock();
 		Network.close();
 		Renderer.stop();
@@ -514493,6 +514538,8 @@ var init_ReplayPlayer = __esmMin((() => {
 	init_ReplayControl();
 	init_EntityManager();
 	init_UIManager();
+	init_SoundManager();
+	init_BGM();
 	init_Preferences$1();
 	init_BinaryReader();
 	init_ReplayTypes();
@@ -514689,7 +514736,11 @@ var init_ReplayPlayer = __esmMin((() => {
 			if (typeof Navigation_default?.setTargetCoordinatesText === "function") Navigation_default.setTargetCoordinatesText();
 			if (typeof ReplayControl_default?.resetCallbacks === "function") ReplayControl_default.resetCallbacks();
 			if (ReplayControl_default && ReplayControl_default.__loaded) ReplayControl_default.remove();
-			if (endPreferencesIsolation) Preferences.endReplayIsolation();
+			if (endPreferencesIsolation) {
+				Preferences.endReplayIsolation();
+				BGM.syncVolumeFromPreferences();
+				SoundManager.syncVolumeFromPreferences();
+			}
 			Network.setSocketFactory(null);
 			if (this.socket) {
 				Network.close();
@@ -515317,7 +515368,6 @@ var init_ReplayPlayer = __esmMin((() => {
 			if (this._streamChunkIndex >= this._packetStreamBuffer.length) {
 				replayLog("[Replay] Replay finished");
 				this.playing = false;
-				SessionStorage_default.setReplayPaused(true);
 				this._setState(ReplayState.REPLAY_FINISHED);
 				Network.setSocketFactory(null);
 				this._updateControlUI();

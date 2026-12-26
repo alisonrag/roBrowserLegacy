@@ -80384,13 +80384,21 @@ var init_KeyEventHandler = __esmMin((() => {
 	});
 }));
 // src/Core/Preferences.js
+function serializePrefs(data) {
+	const copy = {};
+	for (const k of Object.keys(data)) {
+		if (k === "_key" || k === "save") continue;
+		copy[k] = data[k];
+	}
+	return JSON.stringify(copy);
+}
 /**
 * Save from object
 */
 function selfSave() {
 	Preferences.save(this);
 }
-var Storage, Preferences;
+var Storage, _entries$3, _replayIsolated, _replaySnapshots, REPLAY_OWNED_KEYS, Preferences;
 var init_Preferences$1 = __esmMin((() => {
 	/**
 	* Core/Preferences.js
@@ -80414,7 +80422,36 @@ var init_Preferences$1 = __esmMin((() => {
 			if (fn) fn();
 		}
 	};
+	_entries$3 = /* @__PURE__ */ new Map();
+	_replayIsolated = false;
+	_replaySnapshots = null;
+	REPLAY_OWNED_KEYS = /* @__PURE__ */ new Set(["ReplayControl"]);
 	Preferences = class Preferences {
+		/**
+		* Snapshot current live preferences and suppress persisted writes (except ReplayControl)
+		* while a replay session controls shared UI components.
+		*/
+		static beginReplayIsolation() {
+			if (_replayIsolated) return;
+			_replaySnapshots = /* @__PURE__ */ new Map();
+			for (const [key, def] of _entries$3.entries()) if (!REPLAY_OWNED_KEYS.has(key)) _replaySnapshots.set(key, serializePrefs(def));
+			_replayIsolated = true;
+		}
+		/**
+		* Restore pre-replay live preferences after replay UI teardown and re-enable persistence.
+		*/
+		static endReplayIsolation() {
+			_replayIsolated = false;
+			if (!_replaySnapshots) return;
+			for (const [key, snapshotJson] of _replaySnapshots.entries()) {
+				const def = _entries$3.get(key);
+				if (!def) continue;
+				const restored = JSON.parse(snapshotJson);
+				for (const prop of Object.keys(def)) if (prop !== "_key" && prop !== "_version" && prop !== "save") delete def[prop];
+				Object.assign(def, restored);
+			}
+			_replaySnapshots = null;
+		}
 		/**
 		* Get back values
 		*
@@ -80440,6 +80477,8 @@ var init_Preferences$1 = __esmMin((() => {
 			def._key = key;
 			def._version = version;
 			def.save = selfSave;
+			_entries$3.set(key, def);
+			if (_replayIsolated && _replaySnapshots && !REPLAY_OWNED_KEYS.has(key) && !_replaySnapshots.has(key)) _replaySnapshots.set(key, serializePrefs(def));
 			return def;
 		}
 		/**
@@ -80450,6 +80489,7 @@ var init_Preferences$1 = __esmMin((() => {
 		*/
 		static save(data) {
 			const key = data._key;
+			if (_replayIsolated && key && !REPLAY_OWNED_KEYS.has(key)) return;
 			delete data._key;
 			delete data.save;
 			const store = {};
@@ -81849,6 +81889,10 @@ var init_SessionStorage = __esmMin((() => {
 		isGuildMaster: false,
 		guildOnlineCount: 0,
 		Playing: false,
+		isReplay: false,
+		replayPaused: false,
+		_replayPausedAt: 0,
+		_replayPausedDuration: 0,
 		hasCart: false,
 		CartNum: 0,
 		homCustomAI: false,
@@ -81872,13 +81916,52 @@ var init_SessionStorage = __esmMin((() => {
 		serverTimeSyncCount: 0,
 		serverTimeInitialized: false,
 		/**
+		* Scene clock timestamp that freezes while a replay is paused and excludes
+		* elapsed pause time upon resume. Returns wallNow unchanged in live gameplay.
+		*
+		* @param {number} [wallNow=Date.now()]
+		* @returns {number}
+		*/
+		getReplayNow(wallNow = Date.now()) {
+			if (!this.isReplay) return wallNow;
+			if (this.replayPaused) return this._replayPausedAt - this._replayPausedDuration;
+			return wallNow - this._replayPausedDuration;
+		},
+		/**
+		* Pause or resume the replay scene clock without dropping prior pause offsets.
+		*
+		* @param {boolean} paused
+		* @param {number} [wallNow=Date.now()]
+		*/
+		setReplayPaused(paused, wallNow = Date.now()) {
+			if (paused) {
+				if (!this.replayPaused) {
+					this.replayPaused = true;
+					this._replayPausedAt = wallNow;
+				}
+			} else if (this.replayPaused) {
+				this._replayPausedDuration += Math.max(0, wallNow - this._replayPausedAt);
+				this.replayPaused = false;
+				this._replayPausedAt = 0;
+			}
+		},
+		/**
+		* Reset replay clock state on exit or stop so live sessions use wall time.
+		*/
+		resetReplayClock() {
+			this.isReplay = false;
+			this.replayPaused = false;
+			this._replayPausedAt = 0;
+			this._replayPausedDuration = 0;
+		},
+		/**
 		* Synchronized server time in ms with the official 72ms interpolation buffer
 		* (matches the client).
 		*
-		* @param {number} [now=Date.now()]
+		* @param {number} [now=this.getReplayNow()]
 		* @returns {number}
 		*/
-		getServerTime(now = Date.now()) {
+		getServerTime(now = this.getReplayNow()) {
 			if (!this.serverTimeInitialized) return this._serverTick || now;
 			return now - this.serverTimeOffset - 72 >>> 0;
 		},
@@ -81887,10 +81970,10 @@ var init_SessionStorage = __esmMin((() => {
 		* (matches the client).
 		*
 		* @param {number} serverTime
-		* @param {number} [now=Date.now()]
+		* @param {number} [now=this.getReplayNow()]
 		* @returns {number}
 		*/
-		setServerTime(serverTime, now = Date.now()) {
+		setServerTime(serverTime, now = this.getReplayNow()) {
 			const offset = now - serverTime | 0;
 			this.serverTimeOffset = offset;
 			this.serverTimeAdjustCount = 0;
@@ -81903,10 +81986,10 @@ var init_SessionStorage = __esmMin((() => {
 		* (matches the client).
 		*
 		* @param {number} serverTime
-		* @param {number} [now=Date.now()]
+		* @param {number} [now=this.getReplayNow()]
 		* @returns {number}
 		*/
-		syncServerTime(serverTime, now = Date.now()) {
+		syncServerTime(serverTime, now = this.getReplayNow()) {
 			if (!this.serverTimeInitialized) return this.setServerTime(serverTime, now);
 			const current = now - this.serverTimeOffset - 72 >>> 0;
 			if ((current + 72 - serverTime | 0) < 0) {
@@ -250482,7 +250565,7 @@ function createElement(index) {
 				if (_status[index]) {
 					_status[index]._hovered = true;
 					_hoveredStatus = _status[index];
-					updateStatusTime(_status[index], Renderer.tick);
+					updateStatusTime(_status[index], SessionStorage_default.getReplayNow(Renderer.sceneTick || Renderer.tick || Date.now()));
 				}
 			});
 			state.addEventListener("mouseleave", () => {
@@ -250570,9 +250653,10 @@ function renderStatus(status, now) {
 * @param {number} tick
 */
 function rendering$2(tick) {
-	if (_hoveredStatus && _hoveredStatus.time && _hoveredStatus.timeTick + 1e3 < tick) {
-		_hoveredStatus.timeTick = tick;
-		updateStatusTime(_hoveredStatus, tick);
+	const sceneTick = SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow(tick) : tick;
+	if (_hoveredStatus && _hoveredStatus.time && _hoveredStatus.timeTick + 1e3 < sceneTick) {
+		_hoveredStatus.timeTick = sceneTick;
+		updateStatusTime(_hoveredStatus, sceneTick);
 	}
 	const len = _statusList.length;
 	if (!len) return;
@@ -250580,9 +250664,9 @@ function rendering$2(tick) {
 	for (let i = 0; i < count; ++i) {
 		if (_cursor >= len) _cursor = 0;
 		const status = _statusList[_cursor++];
-		if (tick - status._lastCheck >= _render_time) {
-			status._lastCheck = tick;
-			renderStatus(status, tick);
+		if (sceneTick - status._lastCheck >= _render_time) {
+			status._lastCheck = sceneTick;
+			renderStatus(status, sceneTick);
 		}
 	}
 }
@@ -250688,8 +250772,9 @@ var init_StatusIcons = __esmMin((() => {
 			return;
 		}
 		if (!(index in _status)) createElement(index);
-		_status[index].start = Renderer.tick;
-		_status[index].end = Renderer.tick + life;
+		const now = SessionStorage_default.getReplayNow(Renderer.sceneTick || Renderer.tick || Date.now());
+		_status[index].start = now;
+		_status[index].end = now + life;
 		_status[index].total = total > 0 ? total : life;
 		if (life === 9999) _status[index].end = 1e400;
 		_status[index]._lastStep = -1;
@@ -379104,7 +379189,7 @@ function findRoute(startX, startY, subX, subY, destX, destY, speed, routeStartTi
 		buildMovementRoute(this.walk, count, startTick, sCoordX, sCoordY, retrySpeed);
 	}
 	this.walk.tick = startTick;
-	this.walk.prevTick = Date.now();
+	this.walk.prevTick = SessionStorage_default.getReplayNow();
 	this.walk.lastServerTime = nowServer;
 	this.walk.pathStartCell = 0;
 	this.walk.destCellX = dx;
@@ -379285,7 +379370,7 @@ function fastMoveTo(to_x, to_y, speed = 15, onEnd = null, keepDirection = false)
 */
 function preMove(x, y) {
 	this.preMoveOn = true;
-	this.preMoveStartTick = Date.now();
+	this.preMoveStartTick = SessionStorage_default.getReplayNow();
 	this.preMoveDestX = x | 0;
 	this.preMoveDestY = y | 0;
 }
@@ -379336,7 +379421,7 @@ function processDamageMessages() {
 		}
 		return;
 	}
-	const now = Date.now();
+	const now = SessionStorage_default.getReplayNow();
 	for (let i = 0; i < queue.length;) {
 		const msg = queue[i];
 		if (now >= msg.time) {
@@ -379394,7 +379479,7 @@ function processDamageMessages() {
 */
 function walkProcess() {
 	if (this.objecttype === this.constructor.TYPE_FALCON || this.objecttype === this.constructor.TYPE_WUG || this.objecttype === this.constructor.TYPE_CART) return;
-	const now = Date.now();
+	const now = SessionStorage_default.getReplayNow();
 	const serverTime = SessionStorage_default.getServerTime(now);
 	const walk = this.walk;
 	const pos = this.position;
@@ -379562,7 +379647,7 @@ function triggerCompanionAttack(targetX, targetY, targetZ) {
 */
 function entitiesWalkProcess() {
 	if (!this.cart && !this.falcon && !this.wug) return;
-	const now = Date.now();
+	const now = SessionStorage_default.getReplayNow();
 	const dtTick = this._companionLastTick ? Math.min(Math.max((now - this._companionLastTick) / DESKTOP_EFFECT_TICK_MS, 0), 4) : 1;
 	this._companionLastTick = now;
 	const ownerX = this.position[0];
@@ -379769,7 +379854,7 @@ function Init$11() {
 	this._fastMoveTrail = false;
 	this._enableTrail = false;
 	this.lastProcessStateTime = 0;
-	this.standTick = Date.now() - 1200;
+	this.standTick = SessionStorage_default.getReplayNow() - 1200;
 	this.preMoveOn = false;
 	this.preMoveStartTick = 0;
 	this.preMoveDestX = -1;
@@ -382582,6 +382667,7 @@ var init_MapRenderer = __esmMin((() => {
 				perfT0 = performance.now();
 			}
 			const light = MapRenderer.light;
+			const sceneTick = SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow(tick) : tick;
 			let x, y;
 			Mouse.world.x = -1;
 			Mouse.world.y = -1;
@@ -382599,7 +382685,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_GROUND, perfT0);
 				perfT0 = performance.now();
 			}
-			Effects_default.spam(SessionStorage_default.Entity.position, tick);
+			Effects_default.spam(SessionStorage_default.Entity.position, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_EFFECTS_SPAM, perfT0);
 				perfT0 = performance.now();
@@ -382632,7 +382718,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_PICK_GROUND, perfT0);
 				perfT0 = performance.now();
 			}
-			OccluderFade.beginFrame(gl, modelView, tick);
+			OccluderFade.beginFrame(gl, modelView, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_OCCLUDER, perfT0);
 				perfT0 = performance.now();
@@ -382642,7 +382728,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_MODELS, perfT0);
 				perfT0 = performance.now();
 			}
-			AnimatedModels_default.render(gl, modelView, projection, normalMat, fog, light, tick);
+			AnimatedModels_default.render(gl, modelView, projection, normalMat, fog, light, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_ANIM_MODELS, perfT0);
 				perfT0 = performance.now();
@@ -382652,17 +382738,17 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_ENTITY_CULL, perfT0);
 				perfT0 = performance.now();
 			}
-			GR2ModelRenderer_default.render(gl, modelView, projection, normalMat, fog, light, tick);
+			GR2ModelRenderer_default.render(gl, modelView, projection, normalMat, fog, light, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_GR2, perfT0);
 				perfT0 = performance.now();
 			}
-			ScreenEffectManager.render(gl, modelView, projection, fog, tick, true);
+			ScreenEffectManager.render(gl, modelView, projection, fog, sceneTick, true);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_SCREEN_FX_BEFORE, perfT0);
 				perfT0 = performance.now();
 			}
-			EffectManager.render(gl, modelView, projection, fog, tick, true);
+			EffectManager.render(gl, modelView, projection, fog, sceneTick, true);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_EFFECTS_BEFORE, perfT0);
 				perfT0 = performance.now();
@@ -382681,7 +382767,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_MODELS_ALPHA, perfT0);
 				perfT0 = performance.now();
 			}
-			Water_default.render(gl, modelView, projection, fog, light, tick);
+			Water_default.render(gl, modelView, projection, fog, light, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_WATER, perfT0);
 				perfT0 = performance.now();
@@ -382692,7 +382778,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_MODELS_FADED, perfT0);
 				perfT0 = performance.now();
 			}
-			EffectManager.render(gl, modelView, projection, fog, tick, false);
+			EffectManager.render(gl, modelView, projection, fog, sceneTick, false);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_EFFECTS_AFTER, perfT0);
 				perfT0 = performance.now();
@@ -382708,7 +382794,7 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_EFFECT_ENTITIES, perfT0);
 				perfT0 = performance.now();
 			}
-			Damage.render(gl, modelView, projection, fog, tick);
+			Damage.render(gl, modelView, projection, fog, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_DAMAGE, perfT0);
 				perfT0 = performance.now();
@@ -382718,17 +382804,17 @@ var init_MapRenderer = __esmMin((() => {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_SIGNBOARDS, perfT0);
 				perfT0 = performance.now();
 			}
-			Sky_default.render(gl, modelView, projection, fog, tick);
+			Sky_default.render(gl, modelView, projection, fog, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_SKY, perfT0);
 				perfT0 = performance.now();
 			}
-			ScreenEffectManager.render(gl, modelView, projection, fog, tick);
+			ScreenEffectManager.render(gl, modelView, projection, fog, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_SCREEN_FX_AFTER, perfT0);
 				perfT0 = performance.now();
 			}
-			Sounds_default.render(SessionStorage_default.Entity.position, tick);
+			Sounds_default.render(SessionStorage_default.Entity.position, sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.MAP_SOUNDS, perfT0);
 				perfT0 = performance.now();
@@ -383466,9 +383552,13 @@ var init_Renderer = __esmMin((() => {
 		*/
 		static frameLimit = GraphicsSettings.fpslimit;
 		/**
-		* @type {number} game tick
+		* @type {number} game tick (wall-clock)
 		*/
 		static tick = 0;
+		/**
+		* @type {number} scene simulation tick (freezes when replay is paused)
+		*/
+		static sceneTick = 0;
 		/**
 		* @type {number} vertical field of view in degrees
 		*/
@@ -383632,8 +383722,10 @@ var init_Renderer = __esmMin((() => {
 			} else this._lastFrameTime = now;
 			if (PerfProbe.enabled) PerfProbe.frameStart(now);
 			const newTick = Date.now();
-			if (!SessionStorage_default.serverTimeInitialized) SessionStorage_default.serverTick += newTick - this.tick;
+			const newSceneTick = SessionStorage_default.getReplayNow(newTick);
+			if (!SessionStorage_default.serverTimeInitialized && !(SessionStorage_default.isReplay && SessionStorage_default.replayPaused)) SessionStorage_default.serverTick += newTick - this.tick;
 			this.tick = newTick;
+			this.sceneTick = newSceneTick;
 			MemoryManager.setTick(newTick);
 			const perfOn = PerfProbe.enabled;
 			let perfT0 = perfOn ? performance.now() : 0;
@@ -454415,7 +454507,7 @@ var init_EntityAnimations = __esmMin((() => {
 		*/
 		add(callback) {
 			this.list.push({
-				tick: Renderer.tick,
+				tick: Renderer.sceneTick || Renderer.tick,
 				callback
 			});
 		}
@@ -454424,7 +454516,8 @@ var init_EntityAnimations = __esmMin((() => {
 		*/
 		process() {
 			let i, count;
-			for (i = 0, count = this.list.length; i < count; ++i) if (this.list[i].callback(Renderer.tick - this.list[i].tick)) {
+			const tick = Renderer.sceneTick || Renderer.tick;
+			for (i = 0, count = this.list.length; i < count; ++i) if (this.list[i].callback(tick - this.list[i].tick)) {
 				this.list.splice(i, 1);
 				i--;
 				count--;
@@ -456152,7 +456245,7 @@ function cull() {
 * Infos: RO Game doesn't seems to render ambiant and diffuse on Sprites
 */
 function render$5(gl, modelView, projection, fog, renderEffects) {
-	const tick = Date.now();
+	const tick = SessionStorage_default.getReplayNow();
 	const perfOn = PerfProbe.enabled;
 	if (!_list.length) {
 		EntityComposer.endFrame(gl);
@@ -504371,7 +504464,7 @@ var init_RuneSystem = __esmMin((() => {
 */
 function onPong(pkt) {
 	const SP = SessionStorage_default.ping;
-	const now = Date.now();
+	const now = SessionStorage_default.getReplayNow();
 	SP.returned = true;
 	SP.pongTime = now;
 	SP.value = SP.syncRequestTick ? Math.max(0, now - SP.syncRequestTick) : 0;
@@ -504667,6 +504760,7 @@ function onMapChange(pkt) {
 			SessionStorage_default.requestCashShop = false;
 		}
 		if (PacketVerManager_default.value >= 20130320) Network.sendPacket(new PACKET.CZ.BLOCKING_PLAY_CANCEL());
+		if (typeof MapEngine.onReplayMapLoad === "function") MapEngine.onReplayMapLoad();
 	};
 	MapRenderer.setMap(pkt.mapName);
 }
@@ -504755,6 +504849,7 @@ function onExitSuccess() {
 		_exitTimer = null;
 	}
 	if (PacketVerManager_default.value >= 20170315 && SessionStorage_default.WebToken) ShortCut_default.saveToServer();
+	MapEngine.onReplayMapLoad = null;
 	if (typeof MapEngine.onReplayExit === "function") {
 		const onReplayExit = MapEngine.onReplayExit;
 		MapEngine.onReplayExit = null;
@@ -504768,6 +504863,8 @@ function onExitSuccess() {
 	clearTracked();
 	Mouse.intersect = false;
 	UIManager.removeComponents();
+	Preferences.endReplayIsolation();
+	SessionStorage_default.resetReplayClock();
 	Network.close();
 	Renderer.stop();
 	MapRenderer.free();
@@ -504806,6 +504903,7 @@ function onResurectionRequest() {
 function onRestartAnswer(pkt) {
 	if (!pkt.type) ChatBox_default.addText(DB.getMessage(502), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 	else {
+		MapEngine.onReplayMapLoad = null;
 		if (typeof MapEngine.onReplayExit === "function") {
 			const onReplayExit = MapEngine.onReplayExit;
 			MapEngine.onReplayExit = null;
@@ -505061,6 +505159,7 @@ function onConfigUpdate(type, val) {
 */
 function onRestart() {
 	__vitePreloadThunk(() => Promise.resolve().then(() => (init_CharEngine(), CharEngine_exports)).then((m) => () => m.default.reload(() => {
+		MapEngine.onReplayMapLoad = null;
 		if (typeof MapEngine.onReplayExit === "function") {
 			const onReplayExit = MapEngine.onReplayExit;
 			MapEngine.onReplayExit = null;
@@ -505068,6 +505167,8 @@ function onRestart() {
 		}
 		GuildEngine.clearReplayEmblems();
 		cleanGameUI();
+		Preferences.endReplayIsolation();
+		SessionStorage_default.resetReplayClock();
 		MapRenderer.free();
 		Renderer.stop();
 	})), void 0, import.meta.url);
@@ -505087,6 +505188,7 @@ var _mapName, _isInitialised, _exiting, _exitTimer, snCounter, chatLines, packet
 var init_MapEngine = __esmMin((() => {
 	init_DBManager();
 	init_Configs();
+	init_Preferences$1();
 	init_SoundManager();
 	init_BGM();
 	init_Events();
@@ -505465,12 +505567,15 @@ var init_MapEngine = __esmMin((() => {
 	* Export
 	*/
 	MapEngine.onReplayExit = null;
+	MapEngine.onReplayMapLoad = null;
 	MapEngine.exit = onExitSuccess;
 	MapEngine.cleanForReplayRestart = function cleanForReplayRestart() {
 		GuildEngine.clearReplayEmblems();
 		cleanGameUI();
 		Mouse.intersect = false;
 		UIManager.removeComponents();
+		Preferences.endReplayIsolation();
+		SessionStorage_default.resetReplayClock();
 		Network.close();
 		Renderer.stop();
 		MapRenderer.free();
@@ -512085,7 +512190,7 @@ function bindBitmapButton(btn, prefix) {
 		});
 	});
 }
-var ReplayControl, _preferences$1, SPEED_MESSAGE_MAP, _elRoot, _elTime, _elSpeed, _elLocation, _elProgressFill, _btnPlay, _btnPause, _lastKey, ReplayControl_default;
+var ReplayControl, _preferences$1, SPEED_MESSAGE_MAP, _elRoot, _elTime, _elSpeed, _elLocation, _elProgressFill, _btnPlay, _btnPause, _lastKey, NOOP, ReplayControl_default;
 var init_ReplayControl = __esmMin((() => {
 	init_DBManager();
 	init_Client();
@@ -512207,11 +512312,19 @@ var init_ReplayControl = __esmMin((() => {
 			_btnPause.style.display = playing ? "flex" : "none";
 		}
 	};
-	ReplayControl.onTogglePlay = function onTogglePlay() {};
-	ReplayControl.onSpeedUp = function onSpeedUp() {};
-	ReplayControl.onSpeedDown = function onSpeedDown() {};
-	ReplayControl.onRestart = function onRestart() {};
-	ReplayControl.onExit = function onExit() {};
+	NOOP = () => {};
+	ReplayControl.onTogglePlay = NOOP;
+	ReplayControl.onSpeedUp = NOOP;
+	ReplayControl.onSpeedDown = NOOP;
+	ReplayControl.onRestart = NOOP;
+	ReplayControl.onExit = NOOP;
+	ReplayControl.resetCallbacks = function resetCallbacks() {
+		ReplayControl.onTogglePlay = NOOP;
+		ReplayControl.onSpeedUp = NOOP;
+		ReplayControl.onSpeedDown = NOOP;
+		ReplayControl.onRestart = NOOP;
+		ReplayControl.onExit = NOOP;
+	};
 	ReplayControl_default = UIManager.addComponent(ReplayControl);
 }));
 // src/Engine/Replay/ReplayTypes.js
@@ -514101,9 +514214,10 @@ var init_ReplayParser = __esmMin((() => {
 					case ItemRecordTag.END_CHAIN:
 						if (current && current.itemId > 0) {
 							const itemType = current.itemType !== null && current.itemType !== void 0 ? current.itemType : inferItemType(current.itemId, current.wearState, current.refine, current.grade, chunk.id);
-							const idx = current.itemIndex;
+							const rawSlot = current.itemIndex;
+							const pktIndex = rawSlot !== null ? rawSlot + 2 : null;
 							parsed.push({
-								index: idx,
+								index: pktIndex,
 								ITID: current.itemId,
 								count: current.qty > 0 ? current.qty : 1,
 								type: itemType,
@@ -514134,7 +514248,7 @@ var init_ReplayParser = __esmMin((() => {
 								realPrice: current.realPrice,
 								itemId: current.itemId,
 								qty: current.qty > 0 ? current.qty : 1,
-								slotIndex: idx,
+								slotIndex: rawSlot,
 								refine: current.refine,
 								grade: current.grade,
 								options: current.options
@@ -514225,7 +514339,7 @@ var init_ReplayParser = __esmMin((() => {
 					if (item.index === null) {
 						while (usedIndices.has(nextFallback)) nextFallback++;
 						item.index = nextFallback;
-						item.slotIndex = nextFallback;
+						if (item.slotIndex === null) item.slotIndex = nextFallback - 2;
 						usedIndices.add(nextFallback);
 					}
 					targetArray.push(item);
@@ -514422,6 +514536,7 @@ var init_ReplayPlayer = __esmMin((() => {
 	init_ReplayControl();
 	init_EntityManager();
 	init_UIManager();
+	init_Preferences$1();
 	init_BinaryReader();
 	init_ReplayTypes();
 	init_ReplayParser();
@@ -514544,8 +514659,12 @@ var init_ReplayPlayer = __esmMin((() => {
 			this.playing = false;
 			this.startTime = 0;
 			this.lastTickTime = Date.now();
+			Preferences.beginReplayIsolation();
+			SessionStorage_default.isReplay = true;
+			SessionStorage_default.setReplayPaused(false);
 			if (typeof GuildEngine?.clearReplayEmblems === "function") GuildEngine.clearReplayEmblems();
-			MapEngine.onReplayExit = () => this.stop();
+			MapEngine.onReplayExit = () => this.stop({ endPreferencesIsolation: false });
+			MapEngine.onReplayMapLoad = () => this._mountControlUI();
 			Network.setSocketFactory((host, port) => {
 				this.socket = new ReplaySocket(host, port);
 				return this.socket;
@@ -514556,6 +514675,7 @@ var init_ReplayPlayer = __esmMin((() => {
 		pause() {
 			if (!this.playing) return;
 			this.playing = false;
+			SessionStorage_default.setReplayPaused(true);
 			this._updateControlUI();
 		}
 		resume() {
@@ -514564,6 +514684,7 @@ var init_ReplayPlayer = __esmMin((() => {
 				return;
 			}
 			if (this.playing) return;
+			SessionStorage_default.setReplayPaused(false);
 			this.playing = true;
 			this._syncTimeOrigin();
 			this._updateControlUI();
@@ -514588,18 +514709,20 @@ var init_ReplayPlayer = __esmMin((() => {
 			this._updateControlUI();
 		}
 		restart() {
-			this.stop();
+			this.stop({ endPreferencesIsolation: false });
 			if (typeof MapEngine.cleanForReplayRestart === "function") MapEngine.cleanForReplayRestart();
 			this.speed = 1;
 			this.start();
 		}
 		exit() {
-			this.stop();
+			this.stop({ endPreferencesIsolation: false });
 			if (typeof MapEngine.exit === "function") MapEngine.exit();
 		}
-		stop() {
+		stop({ endPreferencesIsolation = true } = {}) {
 			MapEngine.onReplayExit = null;
+			MapEngine.onReplayMapLoad = null;
 			this.playing = false;
+			SessionStorage_default.resetReplayClock();
 			this._animate = false;
 			if (this._rafId !== null) {
 				cancelAnimationFrame(this._rafId);
@@ -514607,7 +514730,9 @@ var init_ReplayPlayer = __esmMin((() => {
 			}
 			if (typeof GuildEngine?.clearReplayEmblems === "function") GuildEngine.clearReplayEmblems();
 			if (typeof Navigation_default?.setTargetCoordinatesText === "function") Navigation_default.setTargetCoordinatesText();
+			if (typeof ReplayControl_default?.resetCallbacks === "function") ReplayControl_default.resetCallbacks();
 			if (ReplayControl_default && ReplayControl_default.__loaded) ReplayControl_default.remove();
+			if (endPreferencesIsolation) Preferences.endReplayIsolation();
 			Network.setSocketFactory(null);
 			if (this.socket) {
 				Network.close();
@@ -514695,7 +514820,7 @@ var init_ReplayPlayer = __esmMin((() => {
 				accessory2: s.accessory2 || 0,
 				accessory3: s.accessory3 || 0,
 				robe: s.robe || 0,
-				body: s.bodyCostume || s.bodyStyle || 0,
+				body: s.bodyCostume ?? 0,
 				AID: aid,
 				GID: gid
 			};
@@ -514883,6 +515008,7 @@ var init_ReplayPlayer = __esmMin((() => {
 					this.lastTickTime = now;
 					this._firstStreamTime = this._packetStreamBuffer.length > 0 ? this._packetStreamBuffer[0].time : 0;
 					this._logicalTime = this._firstStreamTime;
+					if (!this.playing) SessionStorage_default.setReplayPaused(true);
 					this._mountControlUI();
 					break;
 				case ReplayState.PLAYING_PACKET_STREAM:
@@ -514993,15 +515119,25 @@ var init_ReplayPlayer = __esmMin((() => {
 			}
 			const cartUI = CartItems_default?.getUI ? CartItems_default : null;
 			if (cartUI && this._itemsBuffer.cart?.length > 0) {
+				const cartItems = this._itemsBuffer.cart.map((item) => ({
+					...item,
+					slot: item.slot ? { ...item.slot } : void 0,
+					cards: item.cards ? [...item.cards] : void 0
+				}));
 				if (typeof cartUI.addItem === "function") {
 					if (cartUI.list) cartUI.list.length = 0;
-					for (const item of this._itemsBuffer.cart) cartUI.addItem(item);
-				} else if (typeof cartUI.setItems === "function") cartUI.setItems(this._itemsBuffer.cart);
+					for (const item of cartItems) cartUI.addItem(item);
+				} else if (typeof cartUI.setItems === "function") cartUI.setItems(cartItems);
 			}
 			const storageUI = StorageController?.getUI ? StorageController.getUI() || StorageController : StorageController;
 			if (storageUI && this._itemsBuffer.storage?.length > 0) {
+				const storageItems = this._itemsBuffer.storage.map((item) => ({
+					...item,
+					slot: item.slot ? { ...item.slot } : void 0,
+					cards: item.cards ? [...item.cards] : void 0
+				}));
 				if (typeof storageUI.prepare === "function" && !storageUI.__loaded) storageUI.prepare();
-				if (typeof storageUI.setItems === "function") storageUI.setItems(this._itemsBuffer.storage);
+				if (typeof storageUI.setItems === "function") storageUI.setItems(storageItems);
 			}
 		}
 		_applyCompanions() {
@@ -515059,7 +515195,7 @@ var init_ReplayPlayer = __esmMin((() => {
 				const huntList = {};
 				if (Array.isArray(q.hunt)) for (const h of q.hunt) {
 					const key = h.huntID || h.mobGID;
-					if (key !== void 0) huntList[key] = h;
+					if (key !== void 0) huntList[key] = { ...h };
 				}
 				questList[questId] = {
 					questID: questId,
@@ -515224,6 +515360,7 @@ var init_ReplayPlayer = __esmMin((() => {
 			if (this._streamChunkIndex >= this._packetStreamBuffer.length) {
 				replayLog("[Replay] Replay finished");
 				this.playing = false;
+				SessionStorage_default.setReplayPaused(true);
 				this._setState(ReplayState.REPLAY_FINISHED);
 				Network.setSocketFactory(null);
 				this._updateControlUI();

@@ -148343,17 +148343,54 @@ var init_SelectPackageItemTable = __esmMin((() => {
 	};
 }));
 // src/Core/Events.js
-var _events, _tick$1, _uid, Events;
+function scheduleEvent(queue, callback, baseTick, delay) {
+	const tick = baseTick + delay;
+	const event = {
+		callback,
+		tick,
+		uid: _uid++
+	};
+	for (let i = 0, count = queue.length; i < count; ++i) if (tick < queue[i].tick) {
+		queue.splice(i, 0, event);
+		return event.uid;
+	}
+	queue.push(event);
+	return event.uid;
+}
+function removeEvent(queue, uid) {
+	for (let i = 0, count = queue.length; i < count; ++i) if (queue[i].uid === uid) {
+		queue.splice(i, 1);
+		return true;
+	}
+	return false;
+}
+function drainDueEvents(queue, tick) {
+	let count = queue.length;
+	let ran = 0;
+	while (count > 0) {
+		if (queue[0].tick > tick) break;
+		queue.shift().callback();
+		count--;
+		ran++;
+	}
+	return ran;
+}
+var _events, _sceneEvents, _tick$1, _sceneTick, _uid, Events;
 var init_Events = __esmMin((() => {
 	init_PerfProbe();
 	/**
 	* @var {Array} events list
 	*/
 	_events = [];
+	_sceneEvents = [];
 	/**
 	* @var {number} game tick (get from rendering loop)
 	*/
 	_tick$1 = 0;
+	/**
+	* @var {number} scene tick (freezes while replay is paused)
+	*/
+	_sceneTick = 0;
 	/**
 	* @var {number} unique id
 	*/
@@ -148371,19 +148408,17 @@ var init_Events = __esmMin((() => {
 		* @return {?} event unique id
 		*/
 		static setTimeout(callback, delay) {
-			let i, count;
-			const tick = _tick$1 + delay;
-			const event = {
-				callback,
-				tick,
-				uid: _uid++
-			};
-			for (i = 0, count = _events.length; i < count; ++i) if (tick < _events[i].tick) {
-				_events.splice(i, 0, event);
-				return event.uid;
-			}
-			_events.push(event);
-			return event.uid;
+			return scheduleEvent(_events, callback, _tick$1, delay);
+		}
+		/**
+		* Schedule a callback against the replay-aware scene clock.
+		*
+		* @param {function} callback
+		* @param {number} delay
+		* @return {number} event unique id
+		*/
+		static setSceneTimeout(callback, delay) {
+			return scheduleEvent(_sceneEvents, callback, _sceneTick, delay);
 		}
 		/**
 		* Alias for clearTimeout
@@ -148392,12 +148427,7 @@ var init_Events = __esmMin((() => {
 		* @param {?} event unique id
 		*/
 		static clearTimeout(uid) {
-			let i;
-			const count = _events.length;
-			for (i = 0; i < count; ++i) if (_events[i].uid === uid) {
-				_events.splice(i, 1);
-				return;
-			}
+			if (!removeEvent(_events, uid)) removeEvent(_sceneEvents, uid);
 		}
 		/**
 		* Process at each rendering loop
@@ -148405,14 +148435,7 @@ var init_Events = __esmMin((() => {
 		* @param {number} game tick
 		*/
 		static process(tick) {
-			let count = _events.length;
-			let ran = 0;
-			while (count > 0) {
-				if (_events[0].tick > tick) break;
-				_events.shift().callback();
-				count--;
-				ran++;
-			}
+			const ran = drainDueEvents(_events, tick);
 			if (PerfProbe.enabled) {
 				if (ran) PerfProbe.inc(PerfProbe.COUNTER.EVENTS_RUN, ran);
 				PerfProbe.set(PerfProbe.COUNTER.EVENTS_PENDING, _events.length);
@@ -148420,10 +148443,21 @@ var init_Events = __esmMin((() => {
 			_tick$1 = tick;
 		}
 		/**
+		* Process scene-clock events at each rendering loop
+		*
+		* @param {number} scene tick
+		*/
+		static processScene(tick) {
+			drainDueEvents(_sceneEvents, tick);
+			_sceneTick = tick;
+		}
+		/**
 		* Delete events from memory
 		*/
 		static free() {
 			_events.length = 0;
+			_sceneEvents.length = 0;
+			_sceneTick = 0;
 		}
 	};
 }));
@@ -149039,10 +149073,11 @@ var init_SoundManager = __esmMin((() => {
 		* Sync runtime SFX volume with persisted/restored Preferences without writing to storage.
 		*/
 		static syncVolumeFromPreferences() {
-			this.volume = Audio_default.Sound.play ? Math.min(Audio_default.Sound.volume, 1) : 0;
+			this.volume = Math.min(Audio_default.Sound.volume, 1);
+			const activeVolume = Audio_default.Sound.play ? this.volume : 0;
 			Object.keys(_sounds).forEach((key) => {
 				_sounds[key].instances.forEach((instance) => {
-					instance.gain.gain.value = Math.min(instance.vol * this.volume, 1);
+					instance.gain.gain.value = Math.min(instance.vol * activeVolume, 1);
 				});
 			});
 		}
@@ -248628,7 +248663,7 @@ var init_SnowWeather = __esmMin((() => {
 		* snow is still running, but if it is in its 300‑tick fade‑out tail, revive it.
 		*/
 		static startOrRestart(Params) {
-			const now = Params.Inst.startTick || Renderer.tick;
+			const now = Params.Inst.startTick || Renderer.sceneTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
 			if (_mapName$5 !== currentMap) {
 				_instance$4 = null;
@@ -248667,7 +248702,7 @@ var init_SnowWeather = __esmMin((() => {
 		*/
 		static stop(ownerAID, tick) {
 			if (!_instance$4) return;
-			const now = tick || Renderer.tick;
+			const now = tick || Renderer.sceneTick || Renderer.tick;
 			if (_instance$4.endTick === -1) {
 				_instance$4.endTick = now + FADEOUT_TAIL_MS$3;
 				_isStopping$2 = true;
@@ -248858,7 +248893,7 @@ var init_SakuraWeatherEffect = __esmMin((() => {
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 		static startOrRestart(Params) {
-			const now = Params.Inst.startTick || Renderer.tick;
+			const now = Params.Inst.startTick || Renderer.sceneTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
 			if (_mapName$4 !== currentMap) {
 				_instance$3 = null;
@@ -248898,7 +248933,7 @@ var init_SakuraWeatherEffect = __esmMin((() => {
 		}
 		static stop(ownerAID, tick) {
 			if (!_instance$3) return;
-			const now = tick || Renderer.tick;
+			const now = tick || Renderer.sceneTick || Renderer.tick;
 			if (_instance$3.endTick === -1) {
 				_instance$3.endTick = now + FADEOUT_TAIL_MS$2;
 				_isStopping$1 = true;
@@ -249895,7 +249930,7 @@ var init_CloudWeatherEffect = __esmMin((() => {
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 		static startOrRestart(Params) {
-			const now = Params.Inst.startTick || Renderer.tick;
+			const now = Params.Inst.startTick || Renderer.sceneTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
 			const effectId = resolveEffectId(Params);
 			if (_mapName$2 !== currentMap) {
@@ -249935,7 +249970,7 @@ var init_CloudWeatherEffect = __esmMin((() => {
 		static stop(ownerAID, tick, effectId = null) {
 			if (!_instance$1) return;
 			if (effectId !== null && effectId !== void 0 && _instance$1.effectID !== effectId) return;
-			const now = tick || Renderer.tick;
+			const now = tick || Renderer.sceneTick || Renderer.tick;
 			if (_instance$1.endTick === -1) _instance$1.endTick = now + FADEOUT_TAIL_MS$1;
 		}
 		init(now) {
@@ -250253,7 +250288,7 @@ var init_ScreenEffectManager = __esmMin((() => {
 			isMapflagEffect = false;
 			const Params = {
 				Inst: {
-					startTick: Renderer.tick,
+					startTick: SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick,
 					endTick: -1
 				},
 				Init: {
@@ -250406,7 +250441,7 @@ var init_StatusIcons$1 = __esmMin((() => {
 	StatusIcons_default$1 = ":host {\r\n	top: 166px;\r\n	right: 20px;\r\n	overflow: visible;\r\n}\r\n\r\n#StatusIcons {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state {\r\n	position: absolute;\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n\r\n#StatusIcons .state .pie {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 32px;\r\n	height: 32px;\r\n	pointer-events: none;\r\n	contain: strict;\r\n}\r\n\r\n#StatusIcons .state .description {\r\n	display: none;\r\n	z-index: 51;\r\n	position: absolute;\r\n	right: 33px;\r\n	top: 0px;\r\n	padding: 0px 5px 0px 5px;\r\n	background-color: rgba(0, 0, 0, 0.5);\r\n	border: 1px solid #c6c6c6;\r\n	border-radius: 3px;\r\n	color: white;\r\n	text-shadow: 1px 1px black;\r\n	white-space: nowrap;\r\n	line-height: 16px;\r\n}\r\n\r\n#StatusIcons .state:hover .description {\r\n	display: block;\r\n}\r\n\r\n#StatusIcons .state canvas {\r\n	width: 32px;\r\n	height: 32px;\r\n}\r\n";
 }));
 // src/UI/Components/StatusIcons/StatusIcons.js
-function getSceneTick$2() {
+function getSceneTick$3() {
 	return SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick || Date.now();
 }
 function loadStatusIcon(index) {
@@ -250533,7 +250568,7 @@ function createElement(index) {
 				if (_status[index]) {
 					_status[index]._hovered = true;
 					_hoveredStatus = _status[index];
-					updateStatusTime(_status[index], getSceneTick$2());
+					updateStatusTime(_status[index], getSceneTick$3());
 				}
 			});
 			state.addEventListener("mouseleave", () => {
@@ -250740,7 +250775,7 @@ var init_StatusIcons = __esmMin((() => {
 			return;
 		}
 		if (!(index in _status)) createElement(index);
-		const now = getSceneTick$2();
+		const now = getSceneTick$3();
 		_status[index].start = now;
 		_status[index].end = now + life;
 		_status[index].total = total > 0 ? total : life;
@@ -334112,7 +334147,7 @@ var init_RagEffectRenderer = __esmMin((() => {
 					break;
 				}
 				case AM_MAKE_NUMBER$2:
-					if (this.entity && Number(d) === MET_NUMBER_HEAL$2 && Number(b) !== -29999) Damage.add(Number(b), this.entity, Renderer.tick, null, Damage.TYPE.HEAL, Number(c) & 0xffffff);
+					if (this.entity && Number(d) === MET_NUMBER_HEAL$2 && Number(b) !== -29999) Damage.add(Number(b), this.entity, Renderer.sceneTick || Renderer.tick, null, Damage.TYPE.HEAL, Number(c) & 0xffffff);
 					break;
 				case AM_RETURN_COLOR$1:
 					render.savedTintColor = 0;
@@ -371956,7 +371991,7 @@ var init_WaterfallEffect = __esmMin((() => {
 	WaterfallEffect.needInit = true;
 }));
 // src/Renderer/EffectManager.js
-function getSceneTick$1() {
+function getSceneTick$2() {
 	return typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick;
 }
 function isEffectOwnerAlive(effect) {
@@ -372010,7 +372045,7 @@ function PrepareInit(callParams) {
 		otherPosition: null
 	};
 	Object.assign(Params, callParams);
-	if (!Params.startTick) Params.startTick = getSceneTick$1();
+	if (!Params.startTick) Params.startTick = getSceneTick$2();
 	Params.ownerEntity = callParams.ownerEntity || EntityManager.get(Params.ownerAID);
 	Params.otherEntity = callParams.otherEntity || EntityManager.get(Params.otherAID);
 	return Params;
@@ -372113,7 +372148,7 @@ function repeatEffect(effect) {
 	let restartTick = false, RepeatParams, EF_Inst_Par;
 	if (!Params || !Params.Inst) return 0;
 	if ((Params.Inst.persistent || Params.Inst.repeatEnd) && !effect._AlreadyRepeated) {
-		const sceneTick = getSceneTick$1();
+		const sceneTick = getSceneTick$2();
 		if (Params.Inst.duration && Params.Inst.duration > 0 && sceneTick > Params.Inst.endTick + Params.Inst.repeatDelay) {
 			if (!Params.Inst.repeatEnd || Params.Inst.repeatEnd > Params.Inst.endTick + Params.Inst.repeatDelay) restartTick = Params.Inst.endTick + Params.Inst.repeatDelay;
 		} else if (effect.needCleanUp) {
@@ -372554,9 +372589,12 @@ var init_EffectManager = __esmMin((() => {
 			if (Params.effect.wav && !(Params.Inst.noDelay && Params.effect.castLoop)) {
 				filename = Params.effect.wav;
 				if (Params.effect.rand) filename = filename.replace("%d", Math.round(Params.effect.rand[0] + (Params.effect.rand[1] - Params.effect.rand[0]) * Math.random()));
-				Events.setTimeout(function() {
+				const delay = Params.Inst.startTick + (!isNaN(Params.effect.delayWav) ? Params.effect.delayWav : 0) - getSceneTick$2();
+				const playSound = function() {
 					SoundManager.playPosition(filename + ".wav", Params.Inst.position);
-				}, Params.Inst.startTick + (!isNaN(Params.effect.delayWav) ? Params.effect.delayWav : 0) - Renderer.tick);
+				};
+				if (typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay) Events.setSceneTimeout(playSound, delay);
+				else Events.setTimeout(playSound, delay);
 			}
 			Params.Inst.direction = Params.effect.attachedEntity && Params.Init.ownerEntity ? Params.Init.ownerEntity.direction : 0;
 			Params.Inst.duration = typeof Params.effect.duration === "function" ? Params.effect.duration(Params) : !isNaN(Params.effect.duration) ? Params.effect.duration : Params.Init.duration;
@@ -372641,7 +372679,7 @@ var init_EffectManager = __esmMin((() => {
 		static spamSkillZone(unit_id, xPos, yPos, uid, creatorUid, level, range) {
 			noteSkillUnit(unit_id);
 			if (!Map_default.effect) return;
-			if (unit_id === SkillUnitConst_default.UNT_USED_TRAPS) EffectManager.playUnitModel(uid, getSceneTick$1());
+			if (unit_id === SkillUnitConst_default.UNT_USED_TRAPS) EffectManager.playUnitModel(uid, getSceneTick$2());
 			if (!drawsSkillUnit(unit_id)) return;
 			const clientDraws = drawsSkillObject(unit_id);
 			if (!clientDraws && !(unit_id in SkillUnit)) return;
@@ -372669,7 +372707,7 @@ var init_EffectManager = __esmMin((() => {
 			if (clientDraws) {
 				bindRagEffects(EffectManager);
 				const creator = creatorUid ? EntityManager.get(creatorUid) : null;
-				const sceneTick = getSceneTick$1();
+				const sceneTick = getSceneTick$2();
 				onSkillStandEntry(unit_id, level, actorFor(entity), creator ? actorFor(creator) : null);
 				if (processesSkillObject(unit_id)) EffectManager.add(new SkillObjectProcess(unit_id, entity, actorFor, sceneTick), {
 					Init: { ownerAID: uid },
@@ -372686,7 +372724,7 @@ var init_EffectManager = __esmMin((() => {
 				});
 				return;
 			}
-			const sceneTick = getSceneTick$1();
+			const sceneTick = getSceneTick$2();
 			effectIds.forEach((effectId) => {
 				const EF_Init_Par = {
 					effectId,
@@ -372927,7 +372965,7 @@ var init_EffectManager = __esmMin((() => {
 			if (center && gridSizes && gridSizes.length) {
 				const size = gridSizes[Math.min(level, gridSizes.length) - 1];
 				const step = SkillEffect[skillId].successEffectGridStep || 0;
-				const start = tick || getSceneTick$1();
+				const start = tick || getSceneTick$2();
 				const [x, y, z] = center.position;
 				shuffledGrid(size).forEach(([dx, dy], k) => {
 					gridIds.forEach((entry) => {
@@ -372950,7 +372988,7 @@ var init_EffectManager = __esmMin((() => {
 			const spinIds = SkillEffect[skillId].successEffectSpinSets;
 			const spinAt = spinIds ? EntityManager.get(destAID) || EntityManager.get(srcAID) : null;
 			if (spinAt) {
-				const start = tick || getSceneTick$1();
+				const start = tick || getSceneTick$2();
 				const [x, y, z] = spinAt.position;
 				spinSets(spinIds.length).forEach(({ set, turn, slot }) => {
 					EffectManager.spam({
@@ -373018,7 +373056,7 @@ var init_EffectManager = __esmMin((() => {
 			if (effectId === null || !srcAID) return;
 			const own = SkillEffect[skillId] && SkillEffect[skillId].damageEffectIdOnCaster;
 			if (own != null && (Array.isArray(own) ? own : [own]).includes(effectId)) return;
-			const startTick = typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay && tick === Renderer.tick ? getSceneTick$1() : tick;
+			const startTick = typeof SessionStorage_default !== "undefined" && SessionStorage_default.isReplay && tick === Renderer.tick ? getSceneTick$2() : tick;
 			EffectManager.spam({
 				effectId,
 				ownerAID: srcAID,
@@ -373139,7 +373177,7 @@ var init_EffectManager = __esmMin((() => {
 		static spamSkillCast(skillId, destAID, tick, srcAID, castTime) {
 			let effects, EF_Init_Par;
 			if (!(skillId in SkillEffect)) return;
-			const startTick = tick || getSceneTick$1();
+			const startTick = tick || getSceneTick$2();
 			const castEndTick = castTime > 0 ? startTick + castTime : 0;
 			if (SkillEffect[skillId].beginCastEffectId && !drawsCastEffects(skillId)) {
 				effects = Array.isArray(SkillEffect[skillId].beginCastEffectId) ? SkillEffect[skillId].beginCastEffectId : [SkillEffect[skillId].beginCastEffectId];
@@ -378427,7 +378465,7 @@ function setUpCloudData() {
 				effectID: 1146,
 				effects: createClouds(_cloudTypes, Altitude.width, Altitude.height),
 				position: null,
-				startTick: Renderer.tick
+				startTick: SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick
 			},
 			Init: { ownerAID: 0 }
 		};
@@ -383706,6 +383744,7 @@ var init_Renderer = __esmMin((() => {
 			const perfOn = PerfProbe.enabled;
 			let perfT0 = perfOn ? performance.now() : 0;
 			Events.process(this.tick);
+			Events.processScene(this.sceneTick);
 			if (perfOn) {
 				PerfProbe.endPhase(PerfProbe.PHASE.EVENTS, perfT0);
 				perfT0 = performance.now();
@@ -384200,7 +384239,7 @@ var init_RainWeather = __esmMin((() => {
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 		}
 		static startOrRestart(Params) {
-			const now = Params.Inst.startTick || Renderer.tick;
+			const now = Params.Inst.startTick || Renderer.sceneTick || Renderer.tick;
 			const currentMap = MapRenderer.currentMap;
 			if (_mapName$1 !== currentMap) {
 				_instance = null;
@@ -384242,7 +384281,7 @@ var init_RainWeather = __esmMin((() => {
 		}
 		static stop(ownerAID, tick) {
 			if (!_instance) return;
-			const now = tick || Renderer.tick;
+			const now = tick || Renderer.sceneTick || Renderer.tick;
 			if (_instance.endTick === -1) {
 				_isStopping = true;
 				_instance.endTick = now + FADEOUT_TAIL_MS;
@@ -397215,7 +397254,7 @@ var init_EffectTable = __esmMin((() => {
 			attachedEntity: true,
 			func: function(Params) {
 				const entity = Params.Init.ownerEntity;
-				const delay = Params.Inst.startTick - Renderer.tick;
+				const delay = Params.Inst.startTick - (Renderer.sceneTick || Renderer.tick);
 				entity.animations.add(function(tick) {
 					if (tick >= delay) {
 						entity.direction = (entity.direction + 2) % 8;
@@ -407874,16 +407913,17 @@ var init_EffectTable = __esmMin((() => {
 			type: "FUNC",
 			attachedEntity: true,
 			func: function MaximizePowerSounds(Params) {
-				Events.setTimeout(function() {
+				const schedule = SessionStorage_default.isReplay ? Events.setSceneTimeout : Events.setTimeout;
+				schedule.call(Events, function() {
 					SoundManager.play("effect/black_maximize_power_circle.wav");
 				}, 1);
-				Events.setTimeout(function() {
+				schedule.call(Events, function() {
 					SoundManager.play("effect/black_maximize_power_sword.wav");
 				}, 550);
-				Events.setTimeout(function() {
+				schedule.call(Events, function() {
 					SoundManager.play("effect/black_maximize_power_sword.wav");
 				}, 700);
-				Events.setTimeout(function() {
+				schedule.call(Events, function() {
 					SoundManager.play("effect/black_maximize_power_sword_bic.wav");
 				}, 950);
 			}
@@ -454274,7 +454314,7 @@ var init_EntityAttachments = __esmMin((() => {
 				const lastSlash = strNormalized.lastIndexOf("/");
 				let strTexturePath = lastSlash >= 0 ? strNormalized.substring(0, lastSlash + 1) : "";
 				strTexturePath = strTexturePath.replace(/^data\/texture\/effect\//, "");
-				const strEffect = new StrEffect$1(attachment.strFile, this.entity.position, Renderer.tick, strTexturePath);
+				const strEffect = new StrEffect$1(attachment.strFile, this.entity.position, Renderer.sceneTick || Renderer.tick, strTexturePath);
 				strEffect.ownerEntity = this.entity;
 				strEffect.persistent = attachment.repeat !== false;
 				strEffect.xOffset = attachment.xOffset || 0;
@@ -454284,7 +454324,7 @@ var init_EntityAttachments = __esmMin((() => {
 				return;
 			}
 			Client.loadFile(attachment.spr, function onLoad() {
-				attachment.startTick = Renderer.tick || Date.now();
+				attachment.startTick = Renderer.sceneTick || Renderer.tick || Date.now();
 				this.list.push(attachment);
 			}.bind(this), null, { to_rgba: true });
 		}
@@ -475568,7 +475608,7 @@ function onMessage$1(pkt) {
 function onRecovery(pkt) {
 	switch (pkt.varID) {
 		case StatusProperty_default.HP: {
-			Damage.add(pkt.amount, SessionStorage_default.Entity, Renderer.tick, null, Damage.TYPE.HEAL);
+			Damage.add(pkt.amount, SessionStorage_default.Entity, SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick, null, Damage.TYPE.HEAL);
 			const EF_Init_Par = {
 				effectId: EffectConst_default.EF_HPTIME,
 				ownerAID: SessionStorage_default.Entity.GID
@@ -475580,7 +475620,7 @@ function onRecovery(pkt) {
 			break;
 		}
 		case StatusProperty_default.SP: {
-			Damage.add(pkt.amount, SessionStorage_default.Entity, Renderer.tick, null, Damage.TYPE.HEAL | Damage.TYPE.SP);
+			Damage.add(pkt.amount, SessionStorage_default.Entity, SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick, null, Damage.TYPE.HEAL | Damage.TYPE.SP);
 			const EF_Init_Par = {
 				effectId: EffectConst_default.EF_SPTIME,
 				ownerAID: SessionStorage_default.Entity.GID
@@ -482613,7 +482653,7 @@ function attacked(actor, message, value, srcEntity, dstEntity) {
 	if (damage < 0 && damage !== -29999) damage = -damage;
 	if (message.effectId === -2) return;
 	if (damage === 0) {
-		if (srcEntity) Damage.add(0, srcEntity, Renderer.tick);
+		if (srcEntity) Damage.add(0, srcEntity, Renderer.sceneTick || Renderer.tick);
 		return;
 	}
 	const attacker = srcEntity ? actorFor(srcEntity) : null;
@@ -483611,7 +483651,7 @@ function readyAtDeadline(entity, pose) {
 		next: false
 	});
 }
-function getSceneTick() {
+function getSceneTick$1() {
 	return SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick || Date.now();
 }
 /**
@@ -483623,7 +483663,7 @@ function getSceneTick() {
 * @return {object} the action option
 */
 function defaultSkillAction(entity, pkt) {
-	const sceneTick = getSceneTick();
+	const sceneTick = getSceneTick$1();
 	if (DB.isDoram(entity.job) || skillActionBase(entity._job) === "ATTACK2") return SkillAction["DEFAULT_DORAM"](entity, sceneTick, pkt);
 	if (DB.isMonk(entity.job)) return SkillAction["DEFAULT_MONK"](entity, sceneTick, pkt);
 	return SkillAction["DEFAULT"](entity, sceneTick, pkt);
@@ -483697,7 +483737,7 @@ function onEntityAction(pkt) {
 							effectId: "ef_arrow_projectile",
 							ownerAID: dstEntity.GID,
 							otherAID: srcEntity.GID,
-							startTick: getSceneTick() + bow.releaseMs,
+							startTick: getSceneTick$1() + bow.releaseMs,
 							otherPosition: srcEntity.position
 						};
 						EffectManager.spam(EF_Init_Par);
@@ -483715,7 +483755,7 @@ function onEntityAction(pkt) {
 						effectId: AE.PROJECTILE[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: getSceneTick() + launchDelayMs,
+						startTick: getSceneTick$1() + launchDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -483724,7 +483764,7 @@ function onEntityAction(pkt) {
 						effectId: AE.SPAWN[srcEntity.job],
 						ownerAID: dstEntity.GID,
 						otherAID: srcEntity.GID,
-						startTick: getSceneTick() + hitDelayMs,
+						startTick: getSceneTick$1() + hitDelayMs,
 						otherPosition: srcEntity.position
 					};
 					EffectManager.spam(EF_Init_Par);
@@ -483734,7 +483774,7 @@ function onEntityAction(pkt) {
 			if (dstEntity) {
 				srcEntity.faceTo(dstEntity.position[0], dstEntity.position[1]);
 				onEntityWillBeHitSub(pkt, dstEntity);
-				const sceneTick = getSceneTick();
+				const sceneTick = getSceneTick$1();
 				if (pkt.action == 0 && pkt.damage == 0 && pkt.leftDamage == 0 && dstEntity.isGuard) {
 					const EF_Init_Par = {
 						effectId: EffectConst_default.EF_GUARD,
@@ -484178,14 +484218,14 @@ function onEntityUseSkill(pkt) {
 			});
 		} else if (pkt.SKID in SkillAction) {
 			const action = SkillAction[pkt.SKID];
-			if (action) srcEntity.setAction(action(srcEntity, getSceneTick(), pkt));
+			if (action) srcEntity.setAction(action(srcEntity, getSceneTick$1(), pkt));
 		} else if (!playSkillClassPose(srcEntity, pkt.SKID)) srcEntity.setAction(defaultSkillAction(srcEntity, pkt));
 	}
 	if (dstEntity) {
 		if (srcEntity && dstEntity !== srcEntity) srcEntity.faceTo(dstEntity.position[0], dstEntity.position[1]);
 		if (pkt.SKID === SkillConst_default.HT_SPRINGTRAP && srcEntity && srcEntity.falcon) srcEntity.falcon.triggerCompanionAttack(dstEntity.position[0], dstEntity.position[1], dstEntity.position[2]);
 		if (pkt.SKID === SkillConst_default.AL_HEAL || pkt.SKID === SkillConst_default.AB_HIGHNESSHEAL || pkt.SKID === SkillConst_default.AB_CHEAL) {
-			Damage.add(pkt.level, dstEntity, getSceneTick(), null, Damage.TYPE.HEAL);
+			Damage.add(pkt.level, dstEntity, getSceneTick$1(), null, Damage.TYPE.HEAL);
 			if (!handlesSkill(pkt.SKID)) SoundManager.playPosition("_heal_effect.wav", dstEntity.position);
 		}
 		if (pkt.SKID === SkillConst_default.RG_STEALCOIN) ChatBox_default.addText("You got " + pkt.level + " zeny.", ChatBox_default.TYPE.BLUE, ChatBox_default.FILTER.ITEM);
@@ -484270,7 +484310,7 @@ function onEntityUseSkillToAttack(pkt) {
 			let actionOption = null;
 			if (pkt.SKID in SkillAction) {
 				const action = SkillAction[pkt.SKID];
-				if (action) actionOption = action(srcEntity, getSceneTick(), pkt);
+				if (action) actionOption = action(srcEntity, getSceneTick$1(), pkt);
 			} else if (playSkillClassPose(srcEntity, pkt.SKID)) startedSkillAction = true;
 			else actionOption = defaultSkillAction(srcEntity, pkt);
 			if (actionOption) {
@@ -484320,7 +484360,7 @@ function onEntityUseSkillToAttack(pkt) {
 				else if (!(isCombo && clientBlue)) Damage.add(pkt.damage / pkt.count, target, startTick, srcWeapon);
 				if (isCombo) Damage.add(pkt.damage / pkt.count * (i + 1), target, startTick, srcWeapon, (isBlueCombo || clientBlue ? Damage.TYPE.COMBO_B : Damage.TYPE.COMBO) | (i + 1 === pkt.count ? Damage.TYPE.COMBO_FINAL : 0));
 			};
-			const sceneTick = getSceneTick();
+			const sceneTick = getSceneTick$1();
 			for (let i = 0; i < pkt.count; ++i) if (!clientHits) EffectManager.spamSkillBeforeHit(pkt.SKID, pkt.targetID, sceneTick + C_MULTIHIT_DELAY * i, pkt.AID);
 			if (clientHits) clientDamage = addDamage;
 			else for (let i = 0; i < pkt.count; ++i) addDamage(i, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * i);
@@ -484348,7 +484388,7 @@ function onEntityUseSkillToAttack(pkt) {
 		onNotifySkill(pkt.SKID, pkt.level, srcEntity || null, dstEntity);
 	}
 	const clientSkill = handlesSkill(pkt.SKID);
-	const skillSceneTick = getSceneTick();
+	const skillSceneTick = getSceneTick$1();
 	if (clientSkill) {
 		bindRagEffects(EffectManager);
 		const schedule = (callback, delay) => Events.setTimeout(callback, delay);
@@ -489793,35 +489833,39 @@ function onSpecialEffect(pkt) {
 		EffectManager.spam(EF_Init_Par);
 	}
 }
+function getSceneTick() {
+	return SessionStorage_default.isReplay ? Renderer.sceneTick || SessionStorage_default.getReplayNow() : Renderer.tick || Date.now();
+}
 function onEffect(pkt) {
+	const sceneTick = getSceneTick();
 	if (pkt.numdata > 0 && pkt.effectID in NUMBER_COLORS) {
 		const actor = EntityManager.get(pkt.AID);
-		if (actor) Damage.add(pkt.numdata, actor, Renderer.tick, null, Damage.TYPE.HEAL, NUMBER_COLORS[pkt.effectID]);
+		if (actor) Damage.add(pkt.numdata, actor, sceneTick, null, Damage.TYPE.HEAL, NUMBER_COLORS[pkt.effectID]);
 	}
 	if (typeof pkt.numdata !== "undefined") {
 		if (pkt.effectID === EffectConst_default.EF_SNOW) {
 			if (pkt.numdata <= 0) {
-				SnowWeatherEffect.stop(pkt.AID, Renderer.tick);
+				SnowWeatherEffect.stop(pkt.AID, sceneTick);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_RAIN) {
 			if (pkt.numdata <= 0) {
-				RainWeatherEffect.stop(pkt.AID, Renderer.tick);
+				RainWeatherEffect.stop(pkt.AID, sceneTick);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_POKJUK) {
 			if (pkt.numdata <= 0) {
-				PokJukWeatherEffect.stop(pkt.AID, Renderer.tick);
+				PokJukWeatherEffect.stop(pkt.AID, sceneTick);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_MAPLE || pkt.effectID === EffectConst_default.EF_SAKURA) {
 			if (pkt.numdata <= 0) {
-				SakuraWeatherEffect.stop(pkt.AID, Renderer.tick);
+				SakuraWeatherEffect.stop(pkt.AID, sceneTick);
 				return;
 			}
 		} else if (CloudWeatherEffect.supportsEffect(pkt.effectID)) {
 			if (pkt.numdata <= 0) {
-				CloudWeatherEffect.stop(pkt.AID, Renderer.tick, pkt.effectID);
+				CloudWeatherEffect.stop(pkt.AID, sceneTick, pkt.effectID);
 				return;
 			}
 		}
@@ -490357,7 +490401,7 @@ function onSpiritSphere(pkt) {
 				Inst: {
 					effectID: effectId,
 					position: entity.position,
-					startTick: Date.now()
+					startTick: getSceneTick()
 				},
 				Init: {
 					effectId,

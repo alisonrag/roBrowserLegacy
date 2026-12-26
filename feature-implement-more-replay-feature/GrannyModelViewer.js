@@ -148398,7 +148398,7 @@ var init_Events = __esmMin((() => {
 	/**
 	* @Constructor
 	*/
-	Events = class {
+	Events = class Events {
 		/**
 		* Alias for setTimeout using the rendering loop getting
 		* bad performances.
@@ -148452,12 +148452,18 @@ var init_Events = __esmMin((() => {
 			_sceneTick = tick;
 		}
 		/**
+		* Delete scene-clock events from memory while keeping wall-clock timers intact
+		*/
+		static freeScene() {
+			_sceneEvents.length = 0;
+			_sceneTick = 0;
+		}
+		/**
 		* Delete events from memory
 		*/
 		static free() {
 			_events.length = 0;
-			_sceneEvents.length = 0;
-			_sceneTick = 0;
+			Events.freeScene();
 		}
 	};
 }));
@@ -149024,6 +149030,7 @@ var init_SoundManager = __esmMin((() => {
 		* @param {optional|number} vol (volume)
 		*/
 		static playPosition(filename, srcPosition) {
+			if (!SessionStorage_default.Entity || !SessionStorage_default.Entity.position || !srcPosition) return;
 			const dist = Math.floor(gl_matrix_default.vec2.dist(srcPosition, SessionStorage_default.Entity.position));
 			const vol = Math.max(1 - Math.abs((dist - 1) * .99 / 24 + .01), .1);
 			SoundManager.play(filename, vol);
@@ -402897,7 +402904,7 @@ var init_EffectTable = __esmMin((() => {
 					else if (i <= 30) delta = .4;
 					else if (i <= 40) delta = 24 * (8 / 360);
 					else delta = 48 * (8 / 360);
-					Events.setTimeout(function() {
+					(SessionStorage_default.isReplay ? Events.setSceneTimeout : Events.setTimeout).call(Events, function() {
 						entity.direction = Math.floor(entity.direction + delta) % 8;
 					}, delay * i);
 				}
@@ -405673,7 +405680,7 @@ var init_EffectTable = __esmMin((() => {
 				const delay = duration / count;
 				for (let i = 0; i < count; i++) {
 					const delta = 1;
-					Events.setTimeout(function() {
+					(SessionStorage_default.isReplay ? Events.setSceneTimeout : Events.setTimeout).call(Events, function() {
 						entity.direction = Math.floor(entity.direction + delta) % 8;
 					}, delay * i);
 				}
@@ -408440,7 +408447,7 @@ var init_EffectTable = __esmMin((() => {
 				const delay = duration / count;
 				for (let i = 0; i < count; i++) {
 					const delta = 1;
-					Events.setTimeout(function() {
+					(SessionStorage_default.isReplay ? Events.setSceneTimeout : Events.setTimeout).call(Events, function() {
 						entity.direction = Math.floor(entity.direction + delta) % 8;
 					}, delay * i);
 				}
@@ -408873,7 +408880,7 @@ var init_EffectTable = __esmMin((() => {
 				const delay = duration / count;
 				for (let i = 0; i < count; i++) {
 					const delta = 1;
-					Events.setTimeout(function() {
+					(SessionStorage_default.isReplay ? Events.setSceneTimeout : Events.setTimeout).call(Events, function() {
 						entity.direction = Math.floor(entity.direction + delta) % 8;
 					}, delay * i);
 				}
@@ -484364,10 +484371,13 @@ function onEntityUseSkillToAttack(pkt) {
 			for (let i = 0; i < pkt.count; ++i) if (!clientHits) EffectManager.spamSkillBeforeHit(pkt.SKID, pkt.targetID, sceneTick + C_MULTIHIT_DELAY * i, pkt.AID);
 			if (clientHits) clientDamage = addDamage;
 			else for (let i = 0; i < pkt.count; ++i) addDamage(i, sceneTick + pkt.attackMT + C_MULTIHIT_DELAY * i);
-			if (srcEntity && !clientHits && HANDLED.damage.includes(pkt.SKID)) for (let i = 0; i < pkt.count; ++i) Events.setTimeout(() => {
-				bindRagEffects(EffectManager);
-				onSkillDamage(pkt.SKID, srcEntity, dstEntity, i);
-			}, pkt.attackMT + C_MULTIHIT_DELAY * i);
+			if (srcEntity && !clientHits && HANDLED.damage.includes(pkt.SKID)) {
+				const scheduleDamage = (callback, delay) => SessionStorage_default.isReplay ? Events.setSceneTimeout(callback, delay) : Events.setTimeout(callback, delay);
+				for (let i = 0; i < pkt.count; ++i) scheduleDamage(() => {
+					bindRagEffects(EffectManager);
+					onSkillDamage(pkt.SKID, srcEntity, dstEntity, i);
+				}, pkt.attackMT + C_MULTIHIT_DELAY * i);
+			}
 		} else if (typeof pkt.xPos === "number" && typeof pkt.yPos === "number" && (pkt.xPos !== 0 || pkt.yPos !== 0)) {
 			const pushedEntity = dstEntity || srcEntity;
 			if (pushedEntity) pushedEntity.queueDamage({
@@ -484391,7 +484401,7 @@ function onEntityUseSkillToAttack(pkt) {
 	const skillSceneTick = getSceneTick$1();
 	if (clientSkill) {
 		bindRagEffects(EffectManager);
-		const schedule = (callback, delay) => Events.setTimeout(callback, delay);
+		const schedule = (callback, delay) => SessionStorage_default.isReplay ? Events.setSceneTimeout(callback, delay) : Events.setTimeout(callback, delay);
 		let hitDelays = null;
 		if (srcEntity) {
 			hitDelays = processSkillMessage({
@@ -504895,6 +504905,7 @@ function onExitSuccess() {
 	Preferences.endReplayIsolation();
 	BGM.syncVolumeFromPreferences();
 	SoundManager.syncVolumeFromPreferences();
+	Events.freeScene();
 	SessionStorage_default.resetReplayClock();
 	Network.close();
 	Renderer.stop();
@@ -505201,6 +505212,7 @@ function onRestart() {
 		Preferences.endReplayIsolation();
 		BGM.syncVolumeFromPreferences();
 		SoundManager.syncVolumeFromPreferences();
+		Events.freeScene();
 		SessionStorage_default.resetReplayClock();
 		MapRenderer.free();
 		Renderer.stop();
@@ -505610,6 +505622,7 @@ var init_MapEngine = __esmMin((() => {
 		Preferences.endReplayIsolation();
 		BGM.syncVolumeFromPreferences();
 		SoundManager.syncVolumeFromPreferences();
+		Events.freeScene();
 		SessionStorage_default.resetReplayClock();
 		Network.close();
 		Renderer.stop();
@@ -514546,6 +514559,7 @@ function buildStateChange4Packet(statusId, aid, state = 1, totalMs = 0, remainMs
 var _euckrDecoder, PERSISTENT_WINDOWS, ReplayPlayer;
 var init_ReplayPlayer = __esmMin((() => {
 	init_DBManager();
+	init_Events();
 	init_NetworkManager();
 	init_MapRenderer();
 	init_SessionStorage();
@@ -514759,6 +514773,7 @@ var init_ReplayPlayer = __esmMin((() => {
 			MapEngine.onReplayExit = null;
 			MapEngine.onReplayMapLoad = null;
 			this.playing = false;
+			Events.freeScene();
 			SessionStorage_default.resetReplayClock();
 			this._animate = false;
 			if (this._rafId !== null) {

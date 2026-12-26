@@ -88175,7 +88175,6 @@ function scheduleUploadDrain() {
 function drainUploadQueue() {
 	_uploadScheduled = 0;
 	const start = performance.now();
-	_budgetWindowStart = start;
 	_budgetSpentMs = 0;
 	_budgetCount = 0;
 	while (_uploadQueueHead < _uploadQueue.length) {
@@ -88187,6 +88186,7 @@ function drainUploadQueue() {
 	if (_uploadQueueHead >= _uploadQueue.length) {
 		_uploadQueue.length = 0;
 		_uploadQueueHead = 0;
+		if (_budgetCount > 0) scheduleUploadDrain();
 	} else {
 		if (_uploadQueueHead > 64) {
 			_uploadQueue.splice(0, _uploadQueueHead);
@@ -88260,17 +88260,12 @@ function uploadTexture(gl, url, alpha, onload, onerror, options, pad = false) {
 			if (typeof onerror === "function") onerror();
 			return;
 		}
-		const now = performance.now();
-		if (now - _budgetWindowStart >= UPLOAD_WINDOW_MS) {
-			_budgetWindowStart = now;
-			_budgetSpentMs = 0;
-			_budgetCount = 0;
-		}
 		if (_uploadQueueHead === _uploadQueue.length && (_budgetCount === 0 || _budgetSpentMs < UPLOAD_BUDGET_MS && _budgetCount < UPLOAD_BUDGET_MAX_COUNT)) {
-			const t0 = now;
+			const t0 = performance.now();
 			executeUpload(this);
 			_budgetSpentMs += performance.now() - t0;
 			_budgetCount++;
+			scheduleUploadDrain();
 			return;
 		}
 		const img = this;
@@ -88345,18 +88340,16 @@ function detectBadWebGL(gl) {
 function isWebGL2(gl) {
 	return gl && window["WebGL2RenderingContext"] !== void 0 && gl instanceof WebGL2RenderingContext;
 }
-var UPLOAD_BUDGET_MS, UPLOAD_BUDGET_MAX_COUNT, UPLOAD_WINDOW_MS, _uploadQueue, _uploadQueueHead, _uploadScheduled, _budgetWindowStart, _budgetSpentMs, _budgetCount, WebGL_default;
+var UPLOAD_BUDGET_MS, UPLOAD_BUDGET_MAX_COUNT, _uploadQueue, _uploadQueueHead, _uploadScheduled, _budgetSpentMs, _budgetCount, WebGL_default;
 var init_WebGL = __esmMin((() => {
 	init_Texture();
 	init_Configs();
 	init_PerfProbe();
 	UPLOAD_BUDGET_MS = 4;
 	UPLOAD_BUDGET_MAX_COUNT = 12;
-	UPLOAD_WINDOW_MS = 12;
 	_uploadQueue = [];
 	_uploadQueueHead = 0;
 	_uploadScheduled = 0;
-	_budgetWindowStart = 0;
 	_budgetSpentMs = 0;
 	_budgetCount = 0;
 	/**
@@ -332961,6 +332954,45 @@ var init_SkillMessage = __esmMin((() => {
 	};
 }));
 // src/Renderer/Effects/Damage.js
+function uploadSkinTexture(gl, sourceCanvas, enableMipmap) {
+	const texture = gl.createTexture();
+	gl.bindTexture(gl.TEXTURE_2D, texture);
+	gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+	gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+	if (enableMipmap) gl.generateMipmap(gl.TEXTURE_2D);
+	return texture;
+}
+function uploadDigitTexture(gl, source, enableMipmap) {
+	const w = WebGL_default.toPowerOfTwo(source.width);
+	const h = WebGL_default.toPowerOfTwo(source.height);
+	if (procCanvas$1.width !== w || procCanvas$1.height !== h) {
+		procCanvas$1.width = w;
+		procCanvas$1.height = h;
+	} else procCtx$1.clearRect(0, 0, w, h);
+	procCtx$1.drawImage(source, w - source.width >> 1, h - source.height >> 1, source.width, source.height);
+	return {
+		texture: uploadSkinTexture(gl, procCanvas$1, enableMipmap),
+		width: w,
+		height: h
+	};
+}
+function rebuildSkinTextures(gl, skinData, enableMipmap) {
+	if (skinData.numbers) {
+		skinData.digitTextures = new Array(skinData.numbers.length);
+		for (let i = 0; i < skinData.numbers.length; ++i) if (skinData.numbers[i]) skinData.digitTextures[i] = uploadDigitTexture(gl, skinData.numbers[i], enableMipmap);
+	}
+	if (skinData.msg) for (const key of Object.keys(skinData.msg)) {
+		const entry = skinData.msg[key];
+		if (entry && entry.canvas) entry.texture = uploadSkinTexture(gl, entry.canvas, enableMipmap);
+	}
+	if (skinData.msgBlue) for (const key of Object.keys(skinData.msgBlue)) {
+		const entry = skinData.msgBlue[key];
+		if (entry && entry.canvas) entry.texture = uploadSkinTexture(gl, entry.canvas, enableMipmap);
+	}
+}
 function acquireDamage() {
 	return _pool.length > 0 ? _pool.pop() : new Damage();
 }
@@ -333022,7 +333054,7 @@ function numberPosition(damage, frames, out) {
 	out[1] = damage.entity.position[1] + damage.drift[1] * step / 5;
 	out[2] = damage.baseZ + (8 / 3 + (2 - frames / 30) * frames) / 5;
 }
-var EndureSound, dpr$1, procCanvas$1, procCtx$1, _skin, _damageSkins, _loadedSkinsData, _enableSuffix, _msgNames, _list$3, _pool, MAX_POOL, _rgbaFrame, prevCombo, MSG_FRAME_MS, DIGIT_PITCH, Damage;
+var EndureSound, dpr$1, procCanvas$1, procCtx$1, _skin, _damageSkins, _loadedSkinsData, _glContext, _enableSuffix, _msgNames, _list$3, _pool, MAX_POOL, _rgbaFrame, prevCombo, MSG_FRAME_MS, DIGIT_PITCH, Damage;
 var init_Damage = __esmMin((() => {
 	init_WebGL();
 	init_Client();
@@ -333067,6 +333099,7 @@ var init_Damage = __esmMin((() => {
 		}
 	};
 	_loadedSkinsData = {};
+	_glContext = null;
 	_enableSuffix = false;
 	/**
 	* @var {string} Sprite of the damage sprite
@@ -333123,6 +333156,9 @@ var init_Damage = __esmMin((() => {
 		* @param {object} gl - WebGL context
 		*/
 		static init(gl) {
+			if (!gl || gl.isContextLost && gl.isContextLost()) return;
+			if (_glContext !== gl && Object.keys(_loadedSkinsData).length > 0) Damage.reset(gl);
+			_glContext = gl;
 			const confChange = !(_enableSuffix === Configs.get("enableDmgSuffix"));
 			_enableSuffix = Configs.get("enableDmgSuffix");
 			const totalSkins = Object.keys(_damageSkins).length;
@@ -333146,9 +333182,14 @@ var init_Damage = __esmMin((() => {
 					currentSkin.BaseBlue,
 					currentSkin.BaseNumber.replace(".spr", ".act")
 				], (numbers, msg, bluemsg, numbersAct) => {
+					const targetGl = _glContext || gl;
+					if (!targetGl || targetGl.isContextLost && targetGl.isContextLost()) {
+						delete _loadedSkinsData[skinId];
+						return;
+					}
 					let sprNumbers, sprMsg, sprBlue, actNumbers;
 					const enableMipmap = Configs.get("enableMipmap");
-					MemoryManager.remove(gl, msg);
+					MemoryManager.remove(targetGl, msg);
 					try {
 						sprNumbers = new SPR(numbers);
 						sprMsg = new SPR(msg);
@@ -333156,38 +333197,20 @@ var init_Damage = __esmMin((() => {
 						actNumbers = new ACT(numbersAct);
 					} catch (e) {
 						console.error("Damage::init() - " + e.message);
+						delete _loadedSkinsData[skinId];
 						return;
 					}
 					skinData.Scale = [];
 					if (actNumbers.actions && actNumbers.actions[0] && actNumbers.actions[0].animations && actNumbers.actions[0].animations[0] && actNumbers.actions[0].animations[0].layers && actNumbers.actions[0].animations[0].layers[0]) skinData.Scale = actNumbers.actions[0].animations[0].layers[0].scale || [1, 1];
 					if (_loadedSkinsData[skinId]?.digitTextures) for (let i = 0; i < _loadedSkinsData[skinId].digitTextures.length; ++i) {
 						const dt = _loadedSkinsData[skinId].digitTextures[i];
-						if (dt && dt.texture && gl.isTexture(dt.texture)) gl.deleteTexture(dt.texture);
+						if (dt && dt.texture && targetGl.isTexture(dt.texture)) targetGl.deleteTexture(dt.texture);
 					}
 					skinData.digitTextures = new Array(skinData.numbers.length);
 					for (let i = 0; i < skinData.numbers.length; ++i) {
 						const source = sprNumbers.getCanvasFromFrame(i);
 						skinData.numbers[i] = source;
-						const w = WebGL_default.toPowerOfTwo(source.width);
-						const h = WebGL_default.toPowerOfTwo(source.height);
-						if (procCanvas$1.width !== w || procCanvas$1.height !== h) {
-							procCanvas$1.width = w;
-							procCanvas$1.height = h;
-						} else procCtx$1.clearRect(0, 0, w, h);
-						procCtx$1.drawImage(source, w - source.width >> 1, h - source.height >> 1, source.width, source.height);
-						const tex = gl.createTexture();
-						gl.bindTexture(gl.TEXTURE_2D, tex);
-						gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, procCanvas$1);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-						if (enableMipmap) gl.generateMipmap(gl.TEXTURE_2D);
-						skinData.digitTextures[i] = {
-							texture: tex,
-							width: w,
-							height: h
-						};
+						skinData.digitTextures[i] = uploadDigitTexture(targetGl, source, enableMipmap);
 					}
 					for (let i = 0; i < 6; i++) {
 						const source = sprMsg.getCanvasFromFrame(i);
@@ -333197,16 +333220,9 @@ var init_Damage = __esmMin((() => {
 						canvas.height = WebGL_default.toPowerOfTwo(source.height) * dpr$1;
 						ctx.drawImage(source, (canvas.width - source.width) / 2, (canvas.height - source.height) / 2, source.width, source.height);
 						skinData.msg[_msgNames[i]] = {
-							texture: gl.createTexture(),
+							texture: uploadSkinTexture(targetGl, canvas, enableMipmap),
 							canvas
 						};
-						gl.bindTexture(gl.TEXTURE_2D, skinData.msg[_msgNames[i]].texture);
-						gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-						if (enableMipmap) gl.generateMipmap(gl.TEXTURE_2D);
 					}
 					for (let i = 0; i < 6; i++) {
 						const source = sprBlue.getCanvasFromFrame(i);
@@ -333216,19 +333232,40 @@ var init_Damage = __esmMin((() => {
 						canvas.height = WebGL_default.toPowerOfTwo(source.height) * dpr$1;
 						ctx.drawImage(source, (canvas.width - source.width) / 2, (canvas.height - source.height) / 2, source.width, source.height);
 						skinData.msgBlue[_msgNames[i]] = {
-							texture: gl.createTexture(),
+							texture: uploadSkinTexture(targetGl, canvas, enableMipmap),
 							canvas
 						};
-						gl.bindTexture(gl.TEXTURE_2D, skinData.msgBlue[_msgNames[i]].texture);
-						gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-						gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-						if (enableMipmap) gl.generateMipmap(gl.TEXTURE_2D);
 					}
 				});
 			});
+		}
+		/**
+		* Rebuild cached damage skin GPU textures after WebGL context loss/restoration.
+		*
+		* @param {object} [gl] restored WebGL context
+		*/
+		static reset(gl) {
+			for (let i = 0; i < _list$3.length; ++i) releaseDamage(_list$3[i]);
+			_list$3.length = 0;
+			if (!gl || gl.isContextLost && gl.isContextLost()) {
+				_glContext = null;
+				for (const skinIdStr of Object.keys(_loadedSkinsData)) {
+					const skinData = _loadedSkinsData[skinIdStr];
+					if (skinData) skinData.digitTextures = null;
+				}
+				return;
+			}
+			_glContext = gl;
+			const enableMipmap = Configs.get("enableMipmap");
+			for (const skinIdStr of Object.keys(_loadedSkinsData)) {
+				const skinData = _loadedSkinsData[skinIdStr];
+				if (!skinData || !skinData.numbers || !skinData.numbers[0]) {
+					delete _loadedSkinsData[skinIdStr];
+					continue;
+				}
+				rebuildSkinTextures(gl, skinData, enableMipmap);
+			}
+			Damage.init(gl);
 		}
 		/**
 		* Add Damage to the scene
@@ -383853,6 +383890,7 @@ var init_Renderer = __esmMin((() => {
 	init_EffectManager();
 	init_Sky();
 	init_CloudWeatherEffect();
+	init_Damage();
 	init_EntityComposer();
 	init_FramePacer();
 	init_preload_helper();
@@ -384004,6 +384042,7 @@ var init_Renderer = __esmMin((() => {
 			EffectManager.reset(gl);
 			Sky_default.reset(gl);
 			CloudWeatherEffect.reset(gl);
+			Damage.reset(gl);
 			this.resize();
 			Client.resumePendingGpuUploads();
 			this.render();
@@ -458204,7 +458243,7 @@ function setupScrollbars(component) {
 				} else if (mutation.type === "attributes") {
 					if (mutation.attributeName === "style") {
 						const oldVal = mutation.oldValue || "";
-						const wasHidden = oldVal.includes("display: none") || oldVal.includes("display:none");
+						const wasHidden = /display\s*:\s*none/i.test(oldVal);
 						const isHidden = target.style.display === "none";
 						if (wasHidden && !isHidden) {
 							needsCheck = true;
@@ -458229,6 +458268,11 @@ function setupScrollbars(component) {
 		observer.observe(observeTarget, {
 			childList: true,
 			subtree: true,
+			attributes: true,
+			attributeOldValue: true,
+			attributeFilter: ["style", "class"]
+		});
+		if (component._host !== observeTarget) observer.observe(component._host, {
 			attributes: true,
 			attributeOldValue: true,
 			attributeFilter: ["style", "class"]

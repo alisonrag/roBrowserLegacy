@@ -360597,8 +360597,16 @@ function bindRagEffects(EffectManager) {
 			if (!resolved.isClientEffect && !keepPositionalRag || !registeredEffect(effectId)) return null;
 			const renderer = RagEffectRenderer.spawn(owner, effectId, deltaPos);
 			if (fallback) {
+				const aid = entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0;
+				const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : renderer.params.Inst.position;
 				renderer.params.effect.fallback = fallback;
 				renderer.params.Inst.onFallback = EffectManager.spamFallback;
+				Object.assign(renderer.params.Init, {
+					effectId: numericId,
+					ownerAID: aid,
+					ownerEntity: entity,
+					position: pos
+				});
 			}
 			EffectManager.add(renderer, renderer.params);
 			return renderer.effect;
@@ -493121,7 +493129,8 @@ function onSpiritSphere(pkt) {
 					ownerAID: pkt.AID,
 					ownerEntity: entity,
 					position: entity.position,
-					spiritNum: pkt.num
+					spiritNum: pkt.num,
+					ignoreEffectPref: true
 				});
 				return;
 			}

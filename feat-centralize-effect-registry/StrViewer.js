@@ -335628,7 +335628,7 @@ function syncActor(actor) {
 		if (actor.entity._effectLift) actor.render.position.y -= actor.entity._effectLift * 5;
 	}
 }
-var STATUS_TEXTS, ST_NATURE_PROTECTION, RIDING_STATES, SPRITE_SETTERS, MAX_CATCH_UP$4, _failed$3, _fog$1, AM_MASTER_DEAD, AM_SETCOUNT$4, AM_SETPOS$7, AM_SET_DURATION$1, SPIRIT_IDS, AM_DELETE_EFFECT$3, AM_MAKE_LASSITUDE_EFFECT, AM_DELETE_LASSITUDE_EFFECT, AM_MAKE_MISFORTUNE_EFFECT, AM_DELETE_MISFORTUNE_EFFECT, AM_MAKE_DEEPSILENCE_EFFECT, AM_DELETE_DEEPSILENCE_EFFECT, AM_MAKE_NUMBER$2, MET_NUMBER_HEAL$2, AM_MAKE_SLEEP_EFFECT$1, AM_DELETE_SLEEP_EFFECT$1, MSG_ICONS, AM_CHANGE_COLOR, AM_RETURN_COLOR$1, ACTOR_PROTOTYPE, _onTint, _hasManagedEffect, _removeManagedEffect, _actors, RagEffectRenderer;
+var STATUS_TEXTS, ST_NATURE_PROTECTION, RIDING_STATES, SPRITE_SETTERS, MAX_CATCH_UP$4, _failed$3, _fog$1, AM_MASTER_DEAD, AM_SETCOUNT$4, AM_SETPOS$7, AM_SET_DURATION$2, SPIRIT_IDS, AM_DELETE_EFFECT$3, AM_MAKE_LASSITUDE_EFFECT, AM_DELETE_LASSITUDE_EFFECT, AM_MAKE_MISFORTUNE_EFFECT, AM_DELETE_MISFORTUNE_EFFECT, AM_MAKE_DEEPSILENCE_EFFECT, AM_DELETE_DEEPSILENCE_EFFECT, AM_MAKE_NUMBER$2, MET_NUMBER_HEAL$2, AM_MAKE_SLEEP_EFFECT$1, AM_DELETE_SLEEP_EFFECT$1, MSG_ICONS, AM_CHANGE_COLOR, AM_RETURN_COLOR$1, ACTOR_PROTOTYPE, _onTint, _hasManagedEffect, _removeManagedEffect, _actors, RagEffectRenderer;
 var init_RagEffectRenderer = __esmMin((() => {
 	init_Effect();
 	init_ActorMark();
@@ -335837,7 +335837,7 @@ var init_RagEffectRenderer = __esmMin((() => {
 	AM_SETCOUNT$4 = 44;
 	AM_SETPOS$7 = 14;
 	/** AM_SET_DURATION: the frames an effect lasts (AM_MAKE_BEGIN_SPELL / AM_MAKE_MAGIC_TARGET send delay / 16) */
-	AM_SET_DURATION$1 = 80;
+	AM_SET_DURATION$2 = 80;
 	/** EF_CHOOKGI, EF_CHOOKGI2, EF_CHOOKGI3: the spirit spheres, counted by AM_SETPOS */
 	SPIRIT_IDS = /* @__PURE__ */ new Set([
 		228,
@@ -336199,7 +336199,7 @@ var init_RagEffectRenderer = __esmMin((() => {
 			if (this.param) for (let i = 0; i < 4; ++i) effect.state.param[i] = Math.fround(this.param[i]);
 			if (this.count !== null) effect.SendMsg(null, AM_SETCOUNT$4, 0, this.count, 0, 0, 0, 0);
 			if (this.spiritCount !== null) effect.SendMsg(null, AM_SETPOS$7, 0, vec3$3(this.spiritCount, 0, 0), 0, 0, 0, 0);
-			if (this.stateDuration !== null) effect.SendMsg(null, AM_SET_DURATION$1, 0, this.stateDuration, 0, 0, 0, 0);
+			if (this.stateDuration !== null) effect.SendMsg(null, AM_SET_DURATION$2, 0, this.stateDuration, 0, 0, 0, 0);
 			return effect;
 		}
 		/** the parent's position this tick: its entity's, or the effect's own */
@@ -360572,7 +360572,6 @@ function bindRagEffects(EffectManager) {
 					ownerAID: aid,
 					ownerEntity: entity,
 					position: entity ? entity.position : position ? toRoBrowserUnits(position) : null,
-					startTick: Date.now(),
 					persistent: isUnit,
 					duration: isUnit ? -1 : void 0
 				});
@@ -360650,19 +360649,19 @@ function bindRagEffects(EffectManager) {
 		*/
 		spawnEffect(owner, effectId, deltaPos) {
 			const resolved = EffectRegistry.resolve(effectId);
-			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
+			const numericId = Number(effectId);
+			const entity = owner && owner.entity ? owner.entity : null;
+			const keepPositionalRag = !entity && numericId === 885 && registeredEffect(numericId);
+			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect && !keepPositionalRag) {
 				if (!Map_default.effect) return null;
-				const entity = owner && owner.entity ? owner.entity : null;
 				const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : null;
 				if (!pos && !entity) return null;
-				const numericId = Number(effectId);
 				const aid = entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0;
 				const init = {
 					effectId: numericId,
 					ownerAID: aid,
 					ownerEntity: entity,
-					position: pos,
-					startTick: Date.now()
+					position: pos
 				};
 				const pending = {
 					aid,
@@ -360703,12 +360702,17 @@ function bindRagEffects(EffectManager) {
 								if (targetEntity) init.otherAID = targetEntity.GID;
 							}
 						} else if (msg === AM_SETCOUNT$3) init.hitCount = Number(first) | 0;
+						else if (msg === AM_SET_DURATION$1) {
+							const durationMs = Math.max(0, Number(first) || 0) * 16;
+							init.duration = durationMs;
+							init.castDuration = durationMs;
+						}
 						return 0;
 					}
 				};
 			}
 			const fallback = resolved.fallback;
-			if (!resolved.isClientEffect || !registeredEffect(effectId)) return null;
+			if (!resolved.isClientEffect && !keepPositionalRag || !registeredEffect(effectId)) return null;
 			const renderer = RagEffectRenderer.spawn(owner, effectId, deltaPos);
 			if (fallback) {
 				renderer.params.effect.fallback = fallback;
@@ -360737,7 +360741,7 @@ function bindRagEffects(EffectManager) {
 		}
 	});
 }
-var _bound, _pendingTableSpawns, SPIRIT_EFFECT_IDS, AM_SETPOS$6, AM_SETCOUNT$3;
+var _bound, _pendingTableSpawns, SPIRIT_EFFECT_IDS, AM_SETPOS$6, AM_SETCOUNT$3, AM_SET_DURATION$1;
 var init_RagEffectEngine = __esmMin((() => {
 	init_Client();
 	init_JobClassification();
@@ -360780,6 +360784,7 @@ var init_RagEffectEngine = __esmMin((() => {
 	]);
 	AM_SETPOS$6 = 14;
 	AM_SETCOUNT$3 = 44;
+	AM_SET_DURATION$1 = 80;
 }));
 // src/Renderer/Effects/Skill/SkillActionCommon.js
 /**
@@ -402696,6 +402701,7 @@ var init_EffectTable = __esmMin((() => {
 				attachedEntity: true,
 				func: function(Params) {
 					const entity = Params.Init.ownerEntity;
+					if (!entity) return;
 					entity.animations.add(function(tick) {
 						entity._enableHalo = tick >= 150 && tick <= 450;
 						if (tick >= 150 && tick <= 450) {
@@ -402874,6 +402880,7 @@ var init_EffectTable = __esmMin((() => {
 				attachedEntity: true,
 				func: function(Params) {
 					const entity = Params.Init.ownerEntity;
+					if (!entity) return;
 					entity.animations.add(function(tick) {
 						entity._enableHalo = tick >= 50 && tick <= 350;
 						if (tick >= 50 && tick <= 350) {
@@ -403120,6 +403127,7 @@ var init_EffectTable = __esmMin((() => {
 				attachedEntity: true,
 				func: function(Params) {
 					const entity = Params.Init.ownerEntity;
+					if (!entity) return;
 					entity.animations.add(function(tick) {
 						entity._enableHalo = true;
 						if (tick < 200) {
@@ -403202,6 +403210,7 @@ var init_EffectTable = __esmMin((() => {
 				attachedEntity: true,
 				func: function(Params) {
 					const entity = Params.Init.ownerEntity;
+					if (!entity) return;
 					entity.animations.add(function(tick) {
 						if (tick >= 150 && tick <= 500) entity._enableHalo = true;
 						else entity._enableHalo = false;
@@ -408022,6 +408031,7 @@ var init_EffectTable = __esmMin((() => {
 				attachedEntity: true,
 				func: function(Params) {
 					const entity = Params.Init.ownerEntity;
+					if (!entity) return;
 					entity.animations.add(function(tick) {
 						entity._enableHalo = tick >= 150 && tick <= 450;
 						if (tick >= 150 && tick <= 450) {

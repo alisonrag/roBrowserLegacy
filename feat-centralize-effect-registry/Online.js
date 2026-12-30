@@ -333572,7 +333572,7 @@ function launchToward(caster, target, effectId) {
 	const effect = launch$2(caster, effectId);
 	if (effect !== null) {
 		const position = vcopy(target.render.position);
-		effect.SendMsg(null, AM_SETPOS$7, 0, position, 0, 0, 0, 0);
+		effect.SendMsg(null, AM_SETPOS$8, 0, position, 0, 0, 0, 0);
 	}
 }
 /** the delay (ms) before a hit lands: the caster's attack motion at its speed, as the client's unsigned */
@@ -333710,7 +333710,7 @@ function changeFurtherHit(message, skillId, previous) {
 		message.effectId = g_session.FindSkillFollowEffect(skillId);
 	}
 }
-var f32$29, DMG_ENDURE, DMG_SPLASH, DMG_SINGLE, DMG_MULTI_HIT, DMG_MULTI_HIT_ENDURE, DMG_CRITICAL, DMG_MULTI_HIT_CRITICAL, DMG_SPLASH_ENDURE, PLAYED_TYPES, MULTI_HIT_TYPES, REPEATED_TYPES, AM_SETPOS$7, AM_WILL_BE_ATTACKED$1, AM_SETCOUNT$4, AM_WILL_BE_ATTACK, AM_WILL_BE_ATTACKED2$1, AM_WILL_BE_ATTACKED2DASH$1, AM_ATTACKEDNOMOTION, AM_ATTACKED_CRITICAL, AM_ATTACKED_SKILL, AM_ATTACKEDNOMOTION_SKILL, AM_ATTACKED_MANYTIMES_CRITICAL, ST_ATTACK$4, ST_ATTACK2$2, SPRITE_ACTION_ATTACK2$1, SPRITE_ACTION_SKILL$1, MM_QUAKE$3, CAMERA_SHAKE_DEFAULT$2, TT_MIN_EFFECT_ON_OFF$8, NPC_MOB_TYPE, JT_ARCHER_SKELETON, JT_G_ARCHER_SKELETON, MAX_HIT_COUNT, SKILLS_WITHOUT_ACTION, NO_ARROW_SKILLS, SPLASH_EFFECT_SKILLS, CLOUD_KILLS, SPLASHES_WITHOUT_TARGET, KEEP_SPEED_SKILLS, KEEP_MOTION_SKILLS, SUMMON_SOUNDS, COMBO_FOLLOWS, HIT_EFFECTS, DAMAGE_ACTIONS, FIRST_MESSAGES, FOLLOW_EACH_HIT, SKILL_ANIMATION, CASTER_FRAMES, SkillMessageMethods;
+var f32$29, DMG_ENDURE, DMG_SPLASH, DMG_SINGLE, DMG_MULTI_HIT, DMG_MULTI_HIT_ENDURE, DMG_CRITICAL, DMG_MULTI_HIT_CRITICAL, DMG_SPLASH_ENDURE, PLAYED_TYPES, MULTI_HIT_TYPES, REPEATED_TYPES, AM_SETPOS$8, AM_WILL_BE_ATTACKED$1, AM_SETCOUNT$5, AM_WILL_BE_ATTACK, AM_WILL_BE_ATTACKED2$1, AM_WILL_BE_ATTACKED2DASH$1, AM_ATTACKEDNOMOTION, AM_ATTACKED_CRITICAL, AM_ATTACKED_SKILL, AM_ATTACKEDNOMOTION_SKILL, AM_ATTACKED_MANYTIMES_CRITICAL, ST_ATTACK$4, ST_ATTACK2$2, SPRITE_ACTION_ATTACK2$1, SPRITE_ACTION_SKILL$1, MM_QUAKE$3, CAMERA_SHAKE_DEFAULT$2, TT_MIN_EFFECT_ON_OFF$8, NPC_MOB_TYPE, JT_ARCHER_SKELETON, JT_G_ARCHER_SKELETON, MAX_HIT_COUNT, SKILLS_WITHOUT_ACTION, NO_ARROW_SKILLS, SPLASH_EFFECT_SKILLS, CLOUD_KILLS, SPLASHES_WITHOUT_TARGET, KEEP_SPEED_SKILLS, KEEP_MOTION_SKILLS, SUMMON_SOUNDS, COMBO_FOLLOWS, HIT_EFFECTS, DAMAGE_ACTIONS, FIRST_MESSAGES, FOLLOW_EACH_HIT, SKILL_ANIMATION, CASTER_FRAMES, SkillMessageMethods;
 var init_SkillMessage = __esmMin((() => {
 	init_RagEffectData();
 	init_CppRuntime();
@@ -333749,9 +333749,9 @@ var init_SkillMessage = __esmMin((() => {
 		DMG_MULTI_HIT_CRITICAL
 	]);
 	/** The messages */
-	AM_SETPOS$7 = 14;
+	AM_SETPOS$8 = 14;
 	AM_WILL_BE_ATTACKED$1 = 27;
-	AM_SETCOUNT$4 = 44;
+	AM_SETCOUNT$5 = 44;
 	AM_WILL_BE_ATTACK = 108;
 	AM_WILL_BE_ATTACKED2$1 = 130;
 	AM_WILL_BE_ATTACKED2DASH$1 = 133;
@@ -334218,7 +334218,7 @@ var init_SkillMessage = __esmMin((() => {
 			if (!keepMotion) this.SetState(motion.v, 1);
 			if (ShowsCastEffect(skillId) && level !== -2) {
 				const effect = launch$2(this, castEffect.v);
-				if (effect !== null) effect.SendMsg(null, AM_SETCOUNT$4, 0, hitCount, 0, 0, 0, 0);
+				if (effect !== null) effect.SendMsg(null, AM_SETCOUNT$5, 0, hitCount, 0, 0, 0, 0);
 			}
 			if (type !== DMG_SPLASH) g_session.PlaySkillEffect(skillId, hitCount, this, target);
 			if (target !== null && target !== this && !g_skillActionMgr.KeepSkillAttackMotion(skillId, type) && this.render.state !== ST_ATTACK2$2 && this.render.state !== ST_ATTACK$4) this.Face(targetPos.x, targetPos.z);
@@ -334235,8 +334235,8 @@ var init_SkillMessage = __esmMin((() => {
 			if (followEffect === EF.EF_COMBOATTACK1 && level in COMBO_FOLLOWS) followEffect = COMBO_FOLLOWS[level];
 			const launched = launch$2(this, skillEffect);
 			if (launched !== null) {
-				launched.SendMsg(null, AM_SETCOUNT$4, 0, hitCount, 0, 0, 0, 0);
-				launched.SendMsg(null, AM_SETPOS$7, 0, targetPos, 0, 0, 0, 0);
+				launched.SendMsg(null, AM_SETCOUNT$5, 0, hitCount, 0, 0, 0, 0);
+				launched.SendMsg(null, AM_SETPOS$8, 0, targetPos, 0, 0, 0, 0);
 			}
 			let hitEffect = !(skillId >= SkillConst_default.TK_RUN && skillId <= SkillConst_default.SL_SKA) && skillId < SkillConst_default.TK_MISSION ? 0 : -1;
 			const own = HIT_EFFECTS[skillId];
@@ -335286,6 +335286,13 @@ function setTintHook(hook) {
 	_onTint = hook;
 }
 /**
+* @param {{hasEffect?: function(number, number): boolean, removeEffect?: function(number, number)}} hooks
+*/
+function setActorEffectHooks(hooks) {
+	_hasManagedEffect = hooks && typeof hooks.hasEffect === "function" ? hooks.hasEffect : () => false;
+	_removeManagedEffect = hooks && typeof hooks.removeEffect === "function" ? hooks.removeEffect : () => {};
+}
+/**
 * The actor's render.color (and its colorChannels view) over the entity's
 * _effectTint, one of the colours roBrowser multiplies into effectColor.
 */
@@ -335435,7 +335442,7 @@ function syncActor(actor) {
 		if (actor.entity._effectLift) actor.render.position.y -= actor.entity._effectLift * 5;
 	}
 }
-var STATUS_TEXTS, ST_NATURE_PROTECTION, RIDING_STATES, SPRITE_SETTERS, MAX_CATCH_UP$4, _failed$3, _fog, AM_MASTER_DEAD, AM_SETCOUNT$3, AM_SETPOS$6, AM_SET_DURATION$1, SPIRIT_IDS, AM_DELETE_EFFECT$3, AM_MAKE_LASSITUDE_EFFECT, AM_DELETE_LASSITUDE_EFFECT, AM_MAKE_MISFORTUNE_EFFECT, AM_DELETE_MISFORTUNE_EFFECT, AM_MAKE_DEEPSILENCE_EFFECT, AM_DELETE_DEEPSILENCE_EFFECT, AM_MAKE_NUMBER$2, MET_NUMBER_HEAL$2, AM_MAKE_SLEEP_EFFECT$1, AM_DELETE_SLEEP_EFFECT$1, MSG_ICONS, AM_CHANGE_COLOR, AM_RETURN_COLOR$1, ACTOR_PROTOTYPE, _onTint, _actors, RagEffectRenderer;
+var STATUS_TEXTS, ST_NATURE_PROTECTION, RIDING_STATES, SPRITE_SETTERS, MAX_CATCH_UP$4, _failed$3, _fog, AM_MASTER_DEAD, AM_SETCOUNT$4, AM_SETPOS$7, AM_SET_DURATION$1, SPIRIT_IDS, AM_DELETE_EFFECT$3, AM_MAKE_LASSITUDE_EFFECT, AM_DELETE_LASSITUDE_EFFECT, AM_MAKE_MISFORTUNE_EFFECT, AM_DELETE_MISFORTUNE_EFFECT, AM_MAKE_DEEPSILENCE_EFFECT, AM_DELETE_DEEPSILENCE_EFFECT, AM_MAKE_NUMBER$2, MET_NUMBER_HEAL$2, AM_MAKE_SLEEP_EFFECT$1, AM_DELETE_SLEEP_EFFECT$1, MSG_ICONS, AM_CHANGE_COLOR, AM_RETURN_COLOR$1, ACTOR_PROTOTYPE, _onTint, _hasManagedEffect, _removeManagedEffect, _actors, RagEffectRenderer;
 var init_RagEffectRenderer = __esmMin((() => {
 	init_Effect();
 	init_ActorMark();
@@ -335641,15 +335648,16 @@ var init_RagEffectRenderer = __esmMin((() => {
 	_fog = null;
 	/** ACTORMESSAGE values the effects send their actor */
 	AM_MASTER_DEAD = 24;
-	AM_SETCOUNT$3 = 44;
-	AM_SETPOS$6 = 14;
+	AM_SETCOUNT$4 = 44;
+	AM_SETPOS$7 = 14;
 	/** AM_SET_DURATION: the frames an effect lasts (AM_MAKE_BEGIN_SPELL / AM_MAKE_MAGIC_TARGET send delay / 16) */
 	AM_SET_DURATION$1 = 80;
 	/** EF_CHOOKGI, EF_CHOOKGI2, EF_CHOOKGI3: the spirit spheres, counted by AM_SETPOS */
 	SPIRIT_IDS = /* @__PURE__ */ new Set([
 		228,
 		504,
-		629
+		629,
+		833
 	]);
 	AM_DELETE_EFFECT$3 = 109;
 	AM_MAKE_LASSITUDE_EFFECT = 152;
@@ -335816,7 +335824,10 @@ var init_RagEffectRenderer = __esmMin((() => {
 		},
 		/** Whether an effect of this type is still on the actor */
 		HasId(id) {
-			return (this.effectList || []).some((renderer) => renderer && !renderer.needCleanUp && renderer.effectId === Number(id));
+			const numericId = Number(id);
+			if ((this.effectList || []).some((renderer) => renderer && !renderer.needCleanUp && renderer.effectId === numericId)) return true;
+			const aid = this.entity ? this.entity.GID : this.render ? this.render.accountId : 0;
+			return aid ? _hasManagedEffect(aid, numericId) : false;
 		},
 		/**
 		* The actor messages effects send
@@ -335878,11 +335889,15 @@ var init_RagEffectRenderer = __esmMin((() => {
 					if (this.entity) this.entity.attachments.remove(MSG_ICONS[Number(message) - 1].uid);
 					break;
 				case AM_DELETE_EFFECT$3: {
+					const effectId = Number(b);
 					const list = this.effectList || [];
-					const index = list.findIndex((renderer) => renderer.effectId === Number(b));
+					const index = list.findIndex((renderer) => renderer.effectId === effectId);
 					if (index !== -1) {
 						list[index].effect.SendMsg(this, AM_MASTER_DEAD, 0, 0, 0, 0, 0, 0);
 						list.splice(index, 1);
+					} else {
+						const aid = this.entity ? this.entity.GID : this.render ? this.render.accountId : 0;
+						if (aid) _removeManagedEffect(aid, effectId);
 					}
 					break;
 				}
@@ -335907,6 +335922,9 @@ var init_RagEffectRenderer = __esmMin((() => {
 	} });
 	/** called when an effect changes an actor's colour (the engine fades it back) */
 	_onTint = () => {};
+	/** hooks to inspect/remove table-redirected effects managed by EffectManager */
+	_hasManagedEffect = () => false;
+	_removeManagedEffect = () => {};
 	/** the stand-in actor of each roBrowser entity */
 	_actors = /* @__PURE__ */ new WeakMap();
 	RagEffectRenderer = class RagEffectRenderer {
@@ -335993,8 +336011,8 @@ var init_RagEffectRenderer = __esmMin((() => {
 		launch() {
 			const effect = createEffect(this.parent, this.effectId, this.deltaPos);
 			if (this.param) for (let i = 0; i < 4; ++i) effect.state.param[i] = Math.fround(this.param[i]);
-			if (this.count !== null) effect.SendMsg(null, AM_SETCOUNT$3, 0, this.count, 0, 0, 0, 0);
-			if (this.spiritCount !== null) effect.SendMsg(null, AM_SETPOS$6, 0, vec3$3(this.spiritCount, 0, 0), 0, 0, 0, 0);
+			if (this.count !== null) effect.SendMsg(null, AM_SETCOUNT$4, 0, this.count, 0, 0, 0, 0);
+			if (this.spiritCount !== null) effect.SendMsg(null, AM_SETPOS$7, 0, vec3$3(this.spiritCount, 0, 0), 0, 0, 0, 0);
 			if (this.stateDuration !== null) effect.SendMsg(null, AM_SET_DURATION$1, 0, this.stateDuration, 0, 0, 0, 0);
 			return effect;
 		}
@@ -360201,6 +360219,27 @@ var init_EntityRender = __esmMin((() => {
 	})();
 }));
 // src/Renderer/Effects/RagEffect/RagEffectEngine.js
+function hasPendingTableEffect(aid, effectId) {
+	return _pendingTableSpawns.some((entry) => !entry.cancelled && entry.aid === aid && entry.effectId === effectId);
+}
+function cancelPendingTableEffect(aid, effectId) {
+	for (const entry of _pendingTableSpawns) if (entry.aid === aid && entry.effectId === effectId) entry.cancelled = true;
+}
+function findEntityAtRoPosition(roPos) {
+	let best = null;
+	let bestDist = 1e400;
+	EntityManager.forEach((candidate) => {
+		if (!candidate || !candidate.position) return;
+		const dx = candidate.position[0] - roPos[0];
+		const dy = candidate.position[1] - roPos[1];
+		const dist = dx * dx + dy * dy;
+		if (dist < bestDist) {
+			bestDist = dist;
+			best = candidate;
+		}
+	});
+	return best && bestDist <= .25 ? best : null;
+}
 /**
 * @param {object} EffectManager
 */
@@ -360208,6 +360247,13 @@ function bindRagEffects(EffectManager) {
 	if (_bound) return;
 	_bound = true;
 	setTintHook(fadeTint);
+	setActorEffectHooks({
+		hasEffect: (aid, id) => EffectManager.has(aid, id) || hasPendingTableEffect(aid, id),
+		removeEffect: (aid, id) => {
+			cancelPendingTableEffect(aid, id);
+			EffectManager.remove(null, aid, id);
+		}
+	});
 	EntityManager.setEffectRelease(releaseActor);
 	setFootprintHook(stepFootprints);
 	setHotkeyScript(callHatScript, isHatEffect);
@@ -360321,6 +360367,10 @@ function bindRagEffects(EffectManager) {
 		retireClientEffect(aid, effectId, instance) {
 			const effect = instance ? effectLists.FindInstance(aid, instance, effectId) : effectLists.Find(aid, effectId);
 			if (effect) effectLists.Retire(effect);
+			else if (aid) {
+				cancelPendingTableEffect(aid, effectId);
+				EffectManager.remove(null, aid, effectId);
+			}
 		},
 		/** Retire(effect, removeActive): that effect */
 		retireClientEffectObject(effect) {
@@ -360329,17 +360379,21 @@ function bindRagEffects(EffectManager) {
 		spawnClientEffect(aid, effectId, position, sourceActor, frame, reuse, instance) {
 			const entity = aid ? EntityManager.get(aid) : null;
 			const resolved = EffectRegistry.resolve(effectId);
-			const fallback = resolved.fallback || (!resolved.isClientEffect ? resolved.rows : null);
-			if (!effectLists.HasAllocator(effectId)) {
-				if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) EffectManager.spam({
+			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
+				const isUnit = !!(entity && entity.skillUnitId !== void 0);
+				EffectManager.spam({
 					effectId,
 					ownerAID: aid,
 					ownerEntity: entity,
 					position: entity ? entity.position : position ? toRoBrowserUnits(position) : null,
-					startTick: Date.now()
+					startTick: Date.now(),
+					persistent: isUnit,
+					duration: isUnit ? -1 : void 0
 				});
 				return null;
 			}
+			const fallback = resolved.fallback;
+			if (!resolved.isClientEffect || !effectLists.HasAllocator(effectId)) return null;
 			const Params = {
 				effect: {
 					type: "CEFFECT",
@@ -360410,21 +360464,65 @@ function bindRagEffects(EffectManager) {
 		*/
 		spawnEffect(owner, effectId, deltaPos) {
 			const resolved = EffectRegistry.resolve(effectId);
-			const fallback = resolved.fallback || (!resolved.isClientEffect ? resolved.rows : null);
-			if (!registeredEffect(effectId)) {
-				if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
-					const entity = owner && owner.entity ? owner.entity : null;
-					const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : null;
-					if (pos || entity) EffectManager.spam({
-						effectId,
-						ownerAID: entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0,
-						ownerEntity: entity,
-						position: pos,
-						startTick: Date.now()
-					});
-				}
-				return null;
+			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
+				if (!Map_default.effect) return null;
+				const entity = owner && owner.entity ? owner.entity : null;
+				const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : null;
+				if (!pos && !entity) return null;
+				const numericId = Number(effectId);
+				const aid = entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0;
+				const init = {
+					effectId: numericId,
+					ownerAID: aid,
+					ownerEntity: entity,
+					position: pos,
+					startTick: Date.now()
+				};
+				const pending = {
+					aid,
+					effectId: numericId,
+					cancelled: false
+				};
+				_pendingTableSpawns.push(pending);
+				queueMicrotask(() => {
+					const idx = _pendingTableSpawns.indexOf(pending);
+					if (idx !== -1) _pendingTableSpawns.splice(idx, 1);
+					if (!pending.cancelled && Map_default.effect) EffectManager.spam(init);
+				});
+				return {
+					state: { colorChannels: [
+						-1,
+						-1,
+						-1,
+						-1
+					] },
+					SendMsg(sender, message, _high, first) {
+						const msg = Number(message);
+						if (msg === AM_SETPOS$6) {
+							if (SPIRIT_EFFECT_IDS.has(numericId)) init.spiritNum = first && typeof first.x === "number" ? Math.trunc(first.x) : Number(first) | 0;
+							else if (first && typeof first === "object" && typeof first.x === "number") {
+								if (first.x === 0 && first.z === 0 && first.y > 0) {
+									const targetEntity = EntityManager.get(Math.trunc(first.y)) || null;
+									if (targetEntity) {
+										init.otherEntity = targetEntity;
+										init.otherAID = targetEntity.GID;
+										init.otherPosition = targetEntity.position;
+										return 0;
+									}
+								}
+								const roPos = toRoBrowserUnits(first);
+								const targetEntity = findEntityAtRoPosition(roPos);
+								init.otherPosition = roPos;
+								init.otherEntity = targetEntity || { position: roPos };
+								if (targetEntity) init.otherAID = targetEntity.GID;
+							}
+						} else if (msg === AM_SETCOUNT$3) init.hitCount = Number(first) | 0;
+						return 0;
+					}
+				};
 			}
+			const fallback = resolved.fallback;
+			if (!resolved.isClientEffect || !registeredEffect(effectId)) return null;
 			const renderer = RagEffectRenderer.spawn(owner, effectId, deltaPos);
 			if (fallback) {
 				renderer.params.effect.fallback = fallback;
@@ -360453,7 +360551,7 @@ function bindRagEffects(EffectManager) {
 		}
 	});
 }
-var _bound;
+var _bound, _pendingTableSpawns, SPIRIT_EFFECT_IDS, AM_SETPOS$6, AM_SETCOUNT$3;
 var init_RagEffectEngine = __esmMin((() => {
 	init_Client();
 	init_JobClassification();
@@ -360487,6 +360585,15 @@ var init_RagEffectEngine = __esmMin((() => {
 	init_Footprints();
 	init_EntityRender();
 	_bound = false;
+	_pendingTableSpawns = [];
+	SPIRIT_EFFECT_IDS = /* @__PURE__ */ new Set([
+		228,
+		504,
+		629,
+		833
+	]);
+	AM_SETPOS$6 = 14;
+	AM_SETCOUNT$3 = 44;
 }));
 // src/Renderer/Effects/Skill/SkillActionCommon.js
 /**

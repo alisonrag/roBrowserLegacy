@@ -336025,6 +336025,10 @@ var init_RagEffectRenderer = __esmMin((() => {
 		init() {
 			this.ready = true;
 		}
+		reset() {
+			this.ready = false;
+			this.needInit = true;
+		}
 		free() {
 			this.needCleanUp = true;
 			this.ready = false;

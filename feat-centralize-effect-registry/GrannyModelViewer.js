@@ -336223,6 +336223,7 @@ var init_RagEffectRenderer = __esmMin((() => {
 			this.ready = true;
 		}
 		free() {
+			this.needCleanUp = true;
 			this.ready = false;
 		}
 		/**

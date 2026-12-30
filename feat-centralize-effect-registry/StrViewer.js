@@ -113493,19 +113493,7 @@ var init_EffectRegistry = __esmMin((() => {
 		2369,
 		2373,
 		309,
-		812,
-		1872,
-		1873,
-		1874,
-		1875,
-		1876,
-		1877,
-		1878,
-		1879,
-		1880,
-		1881,
-		1882,
-		1883
+		812
 	]);
 	/** @type {object|null} */
 	_effectTable = null;
@@ -260017,15 +260005,15 @@ function onEnchantGradeResult(pkt) {
 	if (pkt) {
 		EnchantGrade_result = pkt.result;
 		controlPhase("process", true, 200, ".grade-wheel");
-		playEffect$1(EffectConst_default.EF_NEW_INTRO, 2e3, () => {
+		playEffect$1("ef_ui_grade_intro", 2e3, () => {
 			stopPhase("process");
 			switch (EnchantGrade_result) {
 				case 0:
-					playEffect$1(EffectConst_default.EF_NEW_SUCCESS, 2e3, () => {
+					playEffect$1("ef_ui_grade_success", 2e3, () => {
 						onRemoveItem();
 					});
 					break;
-				case 1: playEffect$1(EffectConst_default.EF_NEW_FAILURE, 2e3, () => {
+				case 1: playEffect$1("ef_ui_grade_failure", 2e3, () => {
 					onRemoveItem();
 				});
 			}
@@ -260135,7 +260123,6 @@ function playEffect$1(effectId, duration, onEnd) {
 var EnchantGrade, gradingMaterials, EnchantGrade_item_index, EnchantGrade_item_mat, EnchantGrade_result, EnchantGrade_can_cont, EnchantGrade_blessing_used, EnchantGrade_currentBlessing, EnchantGrade_current_success, materialNormal, materialOver, materialPick, startNormal, startDisable, _materialSlotAbort, GradeMapping, scenarioMsgMapping, images$1, EnchantGrade_default;
 var init_EnchantGrade = __esmMin((() => {
 	init_DBManager();
-	init_EffectConst();
 	init_NetworkManager();
 	init_PacketStructure();
 	init_EffectManager();
@@ -262110,7 +262097,6 @@ var init_Enchant = __esmMin((() => {
 	init_Client();
 	init_EffectTable();
 	init_EffectRegistry();
-	init_EffectConst();
 	init_Camera();
 	init_Renderer();
 	init_StrEffect$1();
@@ -262183,19 +262169,19 @@ var init_Enchant = __esmMin((() => {
 	EnchantEffectDurations = {};
 	EnchantEffectGroups = {
 		enchant: {
-			intro: EffectConst_default.EF_UI_ENCHANT_INTRO_YELLOW,
-			success: EffectConst_default.EF_UI_ENCHANT_SUCCESS,
-			fail: EffectConst_default.EF_UI_ENCHANT_FAIL
+			intro: "ef_ui_enchant_intro_yellow",
+			success: "ef_ui_enchant_success",
+			fail: "ef_ui_enchant_fail"
 		},
 		upgrade: {
-			intro: EffectConst_default.EF_UI_ENCHANT_INTRO_BLUE,
-			success: EffectConst_default.EF_UI_ENCHANT_UP_SUCCESS,
-			fail: EffectConst_default.EF_UI_ENCHANT_UP_FAIL
+			intro: "ef_ui_enchant_intro_blue",
+			success: "ef_ui_enchant_up_success",
+			fail: "ef_ui_enchant_up_fail"
 		},
 		reset: {
-			intro: EffectConst_default.EF_UI_ENCHANT_INTRO_GREEN,
-			success: EffectConst_default.EF_UI_ENCHANT_RESET_SUCCESS,
-			fail: EffectConst_default.EF_UI_ENCHANT_RESET_FAIL
+			intro: "ef_ui_enchant_intro_green",
+			success: "ef_ui_enchant_reset_success",
+			fail: "ef_ui_enchant_reset_fail"
 		}
 	};
 	ENCHANT_OVERLAY_COLOR = new Float32Array([
@@ -279951,6 +279937,11 @@ var init_ProcessCommand = __esmMin((() => {
 				PokJukWeatherEffect.stop(ownerAID, Renderer.tick);
 				CloudWeatherEffect.stop(ownerAID, Renderer.tick);
 				EffectManager.remove(null, ownerAID, [
+					EffectConst_default.EF_SNOW,
+					EffectConst_default.EF_RAIN,
+					EffectConst_default.EF_POKJUK,
+					EffectConst_default.EF_MAPLE,
+					EffectConst_default.EF_SAKURA,
 					229,
 					230,
 					233,
@@ -294250,6 +294241,13 @@ var init_Afterimage = __esmMin((() => {
 */
 function registerRagEffect(id, Class) {
 	CLASSES.set(id, Class);
+}
+/**
+* @param {number} id EF_*
+* @return {Function|undefined} the class written for roBrowser that plays the id
+*/
+function registeredEffect(id) {
+	return CLASSES.get(id);
 }
 /**
 * new client effect for an id, of the class written for it; an id with none (EF_STATUS_STATE: roBrowser shows the status
@@ -336240,9 +336238,10 @@ var init_RagEffectRenderer = __esmMin((() => {
 				this._drewOnce = true;
 			} catch (error) {
 				this.needCleanUp = true;
-				if (!this._drewOnce && !this._fallbackTriggered && this._Params?.effect?.onFallback) {
+				const onFallback = this._Params?.Inst?.onFallback || this._Params?.effect?.onFallback;
+				if (!this._drewOnce && !this._fallbackTriggered && typeof onFallback === "function") {
 					this._fallbackTriggered = true;
-					this._Params.effect.onFallback();
+					onFallback(this._Params);
 				}
 				if (this._Params && this._Params.Inst) {
 					this._Params.Inst.persistent = false;
@@ -360516,8 +360515,9 @@ function bindRagEffects(EffectManager) {
 		spawnClientEffect(aid, effectId, position, sourceActor, frame, reuse, instance) {
 			const entity = aid ? EntityManager.get(aid) : null;
 			const resolved = EffectRegistry.resolve(effectId);
-			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
-				EffectManager.spam({
+			const fallback = resolved.fallback || (!resolved.isClientEffect ? resolved.rows : null);
+			if (!effectLists.HasAllocator(effectId)) {
+				if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) EffectManager.spam({
 					effectId,
 					ownerAID: aid,
 					ownerEntity: entity,
@@ -360529,7 +360529,7 @@ function bindRagEffects(EffectManager) {
 			const Params = {
 				effect: {
 					type: "CEFFECT",
-					fallback: resolved.fallback
+					fallback
 				},
 				Inst: {
 					effectID: effectId,
@@ -360548,7 +360548,7 @@ function bindRagEffects(EffectManager) {
 			};
 			const renderer = new ClientEffectRenderer(Params);
 			if (!renderer.effect) {
-				if (!renderer.spawned && resolved.fallback) EffectManager.spamFallback(Params);
+				if (!renderer.spawned && fallback) EffectManager.spamFallback(Params);
 				return renderer.spawned || null;
 			}
 			EffectManager.add(renderer, Params);
@@ -360596,22 +360596,25 @@ function bindRagEffects(EffectManager) {
 		*/
 		spawnEffect(owner, effectId, deltaPos) {
 			const resolved = EffectRegistry.resolve(effectId);
-			if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
-				const entity = owner && owner.entity ? owner.entity : null;
-				const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : null;
-				if (pos || entity) EffectManager.spam({
-					effectId,
-					ownerAID: entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0,
-					ownerEntity: entity,
-					position: pos,
-					startTick: Date.now()
-				});
+			const fallback = resolved.fallback || (!resolved.isClientEffect ? resolved.rows : null);
+			if (!registeredEffect(effectId)) {
+				if (resolved.rows && resolved.rows.length > 0 && !resolved.isClientEffect) {
+					const entity = owner && owner.entity ? owner.entity : null;
+					const pos = entity ? entity.position : owner && owner.render ? toRoBrowserUnits(owner.render.position) : null;
+					if (pos || entity) EffectManager.spam({
+						effectId,
+						ownerAID: entity ? entity.GID : owner && owner.render ? owner.render.accountId : 0,
+						ownerEntity: entity,
+						position: pos,
+						startTick: Date.now()
+					});
+				}
 				return null;
 			}
 			const renderer = RagEffectRenderer.spawn(owner, effectId, deltaPos);
-			if (resolved.fallback) {
-				renderer.params.effect.fallback = resolved.fallback;
-				renderer.params.effect.onFallback = () => EffectManager.spamFallback(renderer.params);
+			if (fallback) {
+				renderer.params.effect.fallback = fallback;
+				renderer.params.Inst.onFallback = EffectManager.spamFallback;
 			}
 			EffectManager.add(renderer, renderer.params);
 			return renderer.effect;
@@ -360658,6 +360661,7 @@ var init_RagEffectEngine = __esmMin((() => {
 	init_SpriteResource();
 	init_StatusIconRows();
 	init_RagEffectRenderer();
+	init_Effect();
 	init_EffectRegistry();
 	init_ClientEffectRenderer();
 	init_ClientEffect();
@@ -373972,12 +373976,13 @@ var init_EffectManager = __esmMin((() => {
 		* }
 		*/
 		static spam(EF_Init_Par) {
-			if (!EF_Init_Par) return;
-			if (!Map_default.effect) return;
+			if (!EF_Init_Par) return false;
+			if (!Map_default.effect && !EF_Init_Par.ignoreEffectPref) return false;
 			EF_Init_Par = PrepareInit(EF_Init_Par);
 			const resolved = EffectRegistry.resolve(EF_Init_Par.effectId);
-			if (!resolved.rows || !resolved.rows.length) return;
+			if (!resolved.rows || !resolved.rows.length) return false;
 			spamRowList(resolved.rows, EF_Init_Par);
+			return true;
 		}
 		/**
 		* Spam an effect
@@ -374053,7 +374058,7 @@ var init_EffectManager = __esmMin((() => {
 					break;
 				case "RAG":
 					bindRagEffects(EffectManager);
-					if (Params.effect.fallback && !Params.effect.onFallback) Params.effect.onFallback = () => EffectManager.spamFallback(Params);
+					if (Params.effect.fallback && !Params.Inst.onFallback) Params.Inst.onFallback = EffectManager.spamFallback;
 					EffectManager.add(new RagEffectRenderer(Params), Params);
 					break;
 				case "CEFFECT": {
@@ -379493,24 +379498,25 @@ function processMaker(mapEffect, player, tick) {
 	if (f(Math.sqrt(f(f(dx * dx) + f(dz * dz)))) < MAKER_RANGE && maker.elapsedFrames >= maker.spawnInterval) {
 		maker.elapsedFrames = 0;
 		bindRagEffects(EffectManager);
+		const resolved = EffectRegistry.resolve(mapEffect.id);
 		const Params = {
 			effect: {
 				type: "RAG",
-				fallback: EffectRegistry.resolve(mapEffect.id).fallback
+				fallback: resolved.fallback
 			},
 			Inst: {
 				effectID: mapEffect.id,
 				position: null,
 				clientPosition: maker.position,
 				param: maker.param,
-				startTick: tick
+				startTick: tick,
+				onFallback: resolved.fallback ? EffectManager.spamFallback : void 0
 			},
 			Init: {
 				ownerAID: mapEffect.name,
 				position: mapEffect.pos
 			}
 		};
-		if (Params.effect.fallback) Params.effect.onFallback = () => EffectManager.spamFallback(Params);
 		maker.effect = new RagEffectRenderer(Params);
 		EffectManager.add(maker.effect, Params);
 	}
@@ -409263,62 +409269,62 @@ var init_EffectTable = __esmMin((() => {
 			},
 			{ wav: "effect/drop_red" }
 		],
-		1872: [{
+		ef_ui_grade_success: [{
 			type: "STR",
 			file: "grade_enchant/new_success/new_success",
 			texturePath: "grade_enchant/new_success/"
 		}],
-		1873: [{
+		ef_ui_grade_failure: [{
 			type: "STR",
 			file: "grade_enchant/new_failed/new_failed",
 			texturePath: "grade_enchant/new_failed/"
 		}],
-		1874: [{
+		ef_ui_grade_intro: [{
 			type: "STR",
 			file: "grade_enchant/new_intro/new_intro",
 			texturePath: "grade_enchant/new_intro/"
 		}],
-		1875: [{
+		ef_ui_enchant_intro_yellow: [{
 			type: "STR",
 			file: "ui_enchant/ui_intro_yellow/ui_intro_yellow",
 			texturePath: "ui_enchant/ui_intro_yellow/"
 		}],
-		1876: [{
+		ef_ui_enchant_success: [{
 			type: "STR",
 			file: "ui_enchant/ui_enchant_success/ui_enchant_success",
 			texturePath: "ui_enchant/ui_enchant_success/"
 		}],
-		1877: [{
+		ef_ui_enchant_fail: [{
 			type: "STR",
 			file: "ui_enchant/ui_fail/ui_enchant_fail",
 			texturePath: "ui_enchant/ui_fail/"
 		}],
-		1878: [{
+		ef_ui_enchant_intro_blue: [{
 			type: "STR",
 			file: "ui_enchant/ui_intro_blue/ui_intro_blue",
 			texturePath: "ui_enchant/ui_intro_blue/"
 		}],
-		1879: [{
+		ef_ui_enchant_up_success: [{
 			type: "STR",
 			file: "ui_enchant/ui_levelup_success/ui_levelup_success",
 			texturePath: "ui_enchant/ui_levelup_success/"
 		}],
-		1880: [{
+		ef_ui_enchant_up_fail: [{
 			type: "STR",
 			file: "ui_enchant/ui_fail/ui_levelup_fail",
 			texturePath: "ui_enchant/ui_fail/"
 		}],
-		1881: [{
+		ef_ui_enchant_intro_green: [{
 			type: "STR",
 			file: "ui_enchant/ui_intro_green/ui_intro_green",
 			texturePath: "ui_enchant/ui_intro_green/"
 		}],
-		1882: [{
+		ef_ui_enchant_reset_success: [{
 			type: "STR",
 			file: "ui_enchant/ui_reset_success/ui_reset_success",
 			texturePath: "ui_enchant/ui_reset_success/"
 		}],
-		1883: [{
+		ef_ui_enchant_reset_fail: [{
 			type: "STR",
 			file: "ui_enchant/ui_fail/ui_reset_fail",
 			texturePath: "ui_enchant/ui_fail/"
@@ -456341,6 +456347,7 @@ var init_EntityAura = __esmMin((() => {
 			if (!wanted || !wanted.length) return;
 			bindRagEffects(effectManager);
 			const startTick = Date.now();
+			const dispatched = [];
 			for (const effectId of wanted) {
 				const resolved = EffectRegistry.resolve(effectId);
 				if (resolved.type === "CEFFECT") {
@@ -456361,19 +456368,24 @@ var init_EntityAura = __esmMin((() => {
 						}
 					};
 					const renderer = new ClientEffectRenderer(Params);
-					if (renderer.needCleanUp && !renderer.spawned) effectManager.spamFallback(Params);
-					else effectManager.add(renderer, Params);
-				} else effectManager.spam({
+					if (renderer.needCleanUp && !renderer.spawned) {
+						if (effectManager.spamFallback(Params)) dispatched.push(effectId);
+					} else {
+						effectManager.add(renderer, Params);
+						dispatched.push(effectId);
+					}
+				} else if (effectManager.spam({
 					effectId,
 					ownerAID: entity.GID,
 					ownerEntity: entity,
 					position: entity.position,
 					startTick,
-					persistent: true
-				});
+					persistent: true,
+					ignoreEffectPref: true
+				})) dispatched.push(effectId);
 			}
-			this.effects = wanted;
-			this.effectManager = effectManager;
+			this.effects = dispatched.length ? dispatched : null;
+			this.effectManager = dispatched.length ? effectManager : null;
 		}
 		/**
 		* Hide aura
@@ -467916,7 +467928,7 @@ function onItemReformResult(pkt) {
 		case 0: {
 			const item = InventoryController.getItemByIndex(pkt.index);
 			const EF_Init_Par = {
-				effectId: EffectConst_default.EF_NEW_SUCCESS,
+				effectId: "ef_ui_grade_success",
 				ownerAID: SessionStorage_default.AID
 			};
 			function handleEffectAndPreview() {
@@ -468045,7 +468057,6 @@ function showItemPreview(item) {
 var ItemReform, ReformInfo, SelectedReformInfo, ReformUIState, _npcBoxMoveHandler, ItemReform_default;
 var init_ItemReform = __esmMin((() => {
 	init_DBManager();
-	init_EffectConst();
 	init_ItemType();
 	init_SessionStorage();
 	init_NetworkManager();
@@ -491493,26 +491504,31 @@ function onEffect(pkt) {
 		if (pkt.effectID === EffectConst_default.EF_SNOW) {
 			if (pkt.numdata <= 0) {
 				SnowWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_RAIN) {
 			if (pkt.numdata <= 0) {
 				RainWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_POKJUK) {
 			if (pkt.numdata <= 0) {
 				PokJukWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (pkt.effectID === EffectConst_default.EF_MAPLE || pkt.effectID === EffectConst_default.EF_SAKURA) {
 			if (pkt.numdata <= 0) {
 				SakuraWeatherEffect.stop(pkt.AID, sceneTick);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		} else if (CloudWeatherEffect.supportsEffect(pkt.effectID)) {
 			if (pkt.numdata <= 0) {
 				CloudWeatherEffect.stop(pkt.AID, sceneTick, pkt.effectID);
+				EffectManager.remove(null, pkt.AID, pkt.effectID);
 				return;
 			}
 		}
@@ -492060,7 +492076,8 @@ function onSpiritSphere(pkt) {
 				Inst: {
 					effectID: effectId,
 					position: entity.position,
-					startTick: getSceneTick()
+					startTick: getSceneTick(),
+					onFallback: resolved.fallback ? EffectManager.spamFallback : void 0
 				},
 				Init: {
 					effectId,
@@ -492070,7 +492087,6 @@ function onSpiritSphere(pkt) {
 					spiritNum: pkt.num
 				}
 			};
-			if (Params.effect.fallback) Params.effect.onFallback = () => EffectManager.spamFallback(Params);
 			EffectManager.add(new RagEffectRenderer(Params), Params);
 		}
 	}

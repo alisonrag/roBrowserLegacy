@@ -510972,7 +510972,6 @@ var init_CharEngine = __esmMin((() => {
 	CharEngine = class CharEngine {
 		static init(server) {
 			BGM.play("01.mp3");
-			Controller$2.setBlockedCharacters([]);
 			MapEngine.needsUIVerUpdate = _server$1 !== server;
 			_server$1 = server;
 			const forceAddress = Configs.get("forceUseAddress");
@@ -510995,6 +510994,7 @@ var init_CharEngine = __esmMin((() => {
 				});
 			});
 			UIVersionManager.selectAllChar();
+			Controller$2.setBlockedCharacters([]);
 			Network.hookPacket(PACKET.HC.ACCEPT_ENTER_NEO_UNION, onConnectionAccepted$1);
 			Network.hookPacket(PACKET.HC.REFUSE_ENTER, onConnectionRefused$1);
 			Network.hookPacket(PACKET.HC.REFUSE_SELECTCHAR, onSelectionRefused);

@@ -240296,6 +240296,8 @@ function applySettings() {
 	});
 	const ShortCut = UIManager.getComponent("ShortCut");
 	if (ShortCut && ShortCut.updateAllTooltips) ShortCut.updateAllTooltips();
+	const MobileUI = UIManager.getComponent("MobileUI");
+	if (MobileUI && MobileUI.refreshShortcutIcons) MobileUI.refreshShortcutIcons();
 }
 /**
 * Cancels the key bindings
@@ -460764,7 +460766,11 @@ function applyTexts() {
 	root.querySelectorAll("button[id]").forEach((button) => {
 		const arg = button.dataset.tipArg;
 		const id = arg !== void 0 ? "TIP_skillKey" : `TIP_${button.id}`;
-		if (id in _texts) button.dataset.tip = getText(id, arg);
+		if (id in _texts) {
+			const text = getText(id, arg);
+			button.dataset.tip = text;
+			if (button.querySelector("img")) button.setAttribute("aria-label", text);
+		}
 	});
 	root.querySelector("#guideTitle").textContent = getText("GUIDE_TITLE");
 	root.querySelector("#guideNeverLabel").textContent = getText("GUIDE_NEVER_SHOW");
@@ -461562,18 +461568,30 @@ function isFreeCell(x, y) {
 	return free;
 }
 /**
-* Sync a single MobileUI hotkey button with its corresponding ShortCut slot icon
+* Resolve the ShortCut slot index bound to a MobileUI hotkey keyCode, if any.
+*
+* @param {number} keyCode
+* @returns {number|null}
+*/
+function getBoundShortcutSlot(keyCode) {
+	const binding = BattleMode.match(keyCode);
+	if (!binding || binding.component !== "ShortCut") return null;
+	const match = /^EXECUTE(\d+)$/.exec(binding.cmd);
+	return match ? parseInt(match[1], 10) : null;
+}
+/**
+* Sync a single MobileUI hotkey button with its bound ShortCut slot icon
 *
 * @param {ShadowRoot} mobileRoot
 * @param {ShadowRoot} shortcutRoot
-* @param {number} index
+* @param {string} selector
+* @param {number} keyCode
 */
-function syncShortcutSlot(mobileRoot, shortcutRoot, index) {
-	const selector = HOTKEY_BUTTONS[index];
-	if (!selector) return;
+function syncShortcutButton(mobileRoot, shortcutRoot, selector, keyCode) {
 	const btn = mobileRoot.querySelector(selector);
 	if (!btn) return;
-	const slotImg = shortcutRoot.querySelector(`.container[data-index="${index}"] .img`);
+	const slotIndex = getBoundShortcutSlot(keyCode);
+	const slotImg = slotIndex !== null ? shortcutRoot.querySelector(`.container[data-index="${slotIndex}"] .img`) : null;
 	const bg = slotImg ? slotImg.style.backgroundImage : "";
 	let iconEl = btn.querySelector(".hotkey-slot-icon");
 	if (bg) {
@@ -461597,7 +461615,7 @@ function syncShortcutSlot(mobileRoot, shortcutRoot, index) {
 function setupShortcutSync(mobileRoot) {
 	const shortcutRoot = ShortCut_default.getRoot();
 	if (!shortcutRoot) return;
-	for (let i = 0; i < HOTKEY_BUTTONS.length; i++) syncShortcutSlot(mobileRoot, shortcutRoot, i);
+	MobileUI.refreshShortcutIcons();
 	new MutationObserver((mutations) => {
 		const updated = /* @__PURE__ */ new Set();
 		mutations.forEach((mutation) => {
@@ -461607,7 +461625,10 @@ function setupShortcutSync(mobileRoot) {
 				if (!Number.isNaN(idx)) updated.add(idx);
 			}
 		});
-		if (updated.size > 0) updated.forEach((idx) => syncShortcutSlot(mobileRoot, shortcutRoot, idx));
+		if (updated.size > 0) HOTKEY_BINDINGS.forEach(([selector, keyCode]) => {
+			const slotIndex = getBoundShortcutSlot(keyCode);
+			if (slotIndex !== null && updated.has(slotIndex)) syncShortcutButton(mobileRoot, shortcutRoot, selector, keyCode);
+		});
 	}).observe(shortcutRoot, {
 		childList: true,
 		subtree: true,
@@ -461615,7 +461636,7 @@ function setupShortcutSync(mobileRoot) {
 		attributeFilter: ["style"]
 	});
 }
-var ICONS, vec2, mat2, direction$1, rotate, targetPos, movementTimer, MobileUI, _preferences$21, C_LANG_FILE, _texts, guideShownThisSession, GUIDE_SECTIONS, showButtons, C_AUTOTARGET_DELAY, C_TOUCH_CLICK_GUARD, C_LONG_PRESS_DELAY, C_TOUCH_MOVE_TOLERANCE, centerX, centerY, maxDistance, normalizedX, normalizedY, _joystickBase, _joystickThumb, HOTKEY_BUTTONS, MobileUI_default;
+var ICONS, vec2, mat2, direction$1, rotate, targetPos, movementTimer, MobileUI, _preferences$21, C_LANG_FILE, _texts, guideShownThisSession, GUIDE_SECTIONS, showButtons, C_AUTOTARGET_DELAY, C_TOUCH_CLICK_GUARD, C_LONG_PRESS_DELAY, C_TOUCH_MOVE_TOLERANCE, centerX, centerY, maxDistance, normalizedX, normalizedY, _joystickBase, _joystickThumb, HOTKEY_BINDINGS, MobileUI_default;
 var init_MobileUI = __esmMin((() => {
 	init_Context();
 	init_UIManager();
@@ -461947,44 +461968,55 @@ var init_MobileUI = __esmMin((() => {
 		applyTexts();
 		loadTexts();
 	};
-	HOTKEY_BUTTONS = [
-		"#f1Button",
-		"#f2Button",
-		"#f3Button",
-		"#f4Button",
-		"#f5Button",
-		"#f6Button",
-		"#f7Button",
-		"#f8Button",
-		"#f9Button",
-		"#n1Button",
-		"#n2Button",
-		"#n3Button",
-		"#n4Button",
-		"#n5Button",
-		"#n6Button",
-		"#n7Button",
-		"#n8Button",
-		"#n9Button",
-		"#qButton",
-		"#wButton",
-		"#eButton",
-		"#rButton",
-		"#tButton",
-		"#yButton",
-		"#uButton",
-		"#iButton",
-		"#oButton",
-		"#aButton",
-		"#sButton",
-		"#dButton",
-		"#fButton",
-		"#gButton",
-		"#hButton",
-		"#jButton",
-		"#kButton",
-		"#lButton"
+	HOTKEY_BINDINGS = [
+		["#f1Button", 112],
+		["#f2Button", 113],
+		["#f3Button", 114],
+		["#f4Button", 115],
+		["#f5Button", 116],
+		["#f6Button", 117],
+		["#f7Button", 118],
+		["#f8Button", 119],
+		["#f9Button", 120],
+		["#n1Button", 49],
+		["#n2Button", 50],
+		["#n3Button", 51],
+		["#n4Button", 52],
+		["#n5Button", 53],
+		["#n6Button", 54],
+		["#n7Button", 55],
+		["#n8Button", 56],
+		["#n9Button", 57],
+		["#qButton", 81],
+		["#wButton", 87],
+		["#eButton", 69],
+		["#rButton", 82],
+		["#tButton", 84],
+		["#yButton", 89],
+		["#uButton", 85],
+		["#iButton", 73],
+		["#oButton", 79],
+		["#aButton", 65],
+		["#sButton", 83],
+		["#dButton", 68],
+		["#fButton", 70],
+		["#gButton", 71],
+		["#hButton", 72],
+		["#jButton", 74],
+		["#kButton", 75],
+		["#lButton", 76]
 	];
+	/**
+	* Refresh all MobileUI hotkey button icons from current BattleMode bindings and ShortCut slots
+	*/
+	MobileUI.refreshShortcutIcons = function refreshShortcutIcons() {
+		const mobileRoot = MobileUI.getRoot();
+		const shortcutRoot = ShortCut_default.getRoot();
+		if (!mobileRoot || !shortcutRoot) return;
+		HOTKEY_BINDINGS.forEach(([selector, keyCode]) => {
+			syncShortcutButton(mobileRoot, shortcutRoot, selector, keyCode);
+		});
+	};
 	/**
 	* Apply preferences once append to body
 	*/

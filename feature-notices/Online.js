@@ -173330,15 +173330,15 @@ var init_PacketStructure = __esmMin((() => {
 	PACKET.ZC.ACTIVE_QUEST.size = 7;
 	PACKET.ZC.ITEM_PICKUP_PARTY = function PACKET_ZC_ITEM_PICKUP_PARTY(fp, end) {
 		this.accountID = fp.readULong();
-		this.ITID = fp.readUShort();
+		this.ITID = PacketVerManager_default.value >= 20181121 ? fp.readULong() : fp.readUShort();
 		this.IsIdentified = fp.readUChar();
 		this.IsDamaged = fp.readUChar();
 		this.RefiningLevel = fp.readUChar();
 		this.slot = {};
-		this.slot.card1 = fp.readUShort();
-		this.slot.card2 = fp.readUShort();
-		this.slot.card3 = fp.readUShort();
-		this.slot.card4 = fp.readUShort();
+		this.slot.card1 = PacketVerManager_default.value >= 20181121 ? fp.readULong() : fp.readUShort();
+		this.slot.card2 = PacketVerManager_default.value >= 20181121 ? fp.readULong() : fp.readUShort();
+		this.slot.card3 = PacketVerManager_default.value >= 20181121 ? fp.readULong() : fp.readUShort();
+		this.slot.card4 = PacketVerManager_default.value >= 20181121 ? fp.readULong() : fp.readUShort();
 		this.location = fp.readUShort();
 		this.type = fp.readUChar();
 	};
@@ -179040,6 +179040,25 @@ var init_PacketStructure = __esmMin((() => {
 		this.result = fp.readUChar();
 	};
 	PACKET.ZC.ACK_TAKEOFF_EQUIP_ALL.size = 3;
+	PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2 = function PACKET_ZC_BROADCASTING_SPECIAL_ITEM_OBTAIN2(fp, end) {
+		this.type = fp.readUChar();
+		this.ITID = fp.readULong();
+		this.Name = fp.readString(fp.readChar());
+		this.boxITID = 0;
+		this.monsterName = "";
+		this.refineLevel = 0;
+		if (fp.tell() < end) {
+			const len = fp.readChar();
+			if (this.type === 0) {
+				this.boxITID = len === 4 ? fp.readULong() : fp.readUShort();
+				if (fp.tell() < end) {
+					const refineLen = fp.readChar();
+					this.refineLevel = refineLen === 4 ? fp.readULong() : fp.readUChar();
+				}
+			} else this.monsterName = fp.readString(len);
+		}
+	};
+	PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2.size = -1;
 	PACKET.CZ.CLOSE_REFORM_UI = function PACKET_CZ_CLOSE_REFORM_UI() {};
 	PACKET.CZ.CLOSE_REFORM_UI.prototype.build = function() {
 		const pkt_buf = new BinaryWriter(2);
@@ -213881,6 +213900,7 @@ var init_PacketRegister = __esmMin((() => {
 		2927: PACKET.HC.ACCEPT_MAKECHAR,
 		2957: PACKET.ZC.REPUTE_INFO,
 		2990: PACKET.ZC.ACK_TAKEOFF_EQUIP_ALL,
+		3002: PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2,
 		2958: PACKET.ZC_REPUTE_OPEN,
 		2959: PACKET.ZC.OPEN_REFORM_UI,
 		2960: PACKET.CZ.CLOSE_REFORM_UI,
@@ -268970,7 +268990,7 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 	* @return {object|null} the equipped item covering it
 	*/
 	Component.getItemByLocation = function getItemByLocation(location) {
-		for (const key in _list) if ((switchEquip ? _list[key].location : _list[key].equipped) & location) return _list[key];
+		for (const key in _list) if (_list[key].equipped & location) return _list[key];
 		return null;
 	};
 	Component.onLevelUp = function onLevelUp() {
@@ -273566,11 +273586,12 @@ function onPartyCreate(pkt) {
 /**
 * A party member picked up an item
 *
-* @param {object} pkt - PACKET.ZC.ITEM_PICKUP_PARTY2
+* @param {object} pkt - PACKET.ZC.ITEM_PICKUP_PARTY | PACKET.ZC.ITEM_PICKUP_PARTY2
 */
 function onPartyMemberPickup(pkt) {
-	if (pkt.AID === SessionStorage_default.AID) return;
-	const member = controller.getPartyMember(pkt.AID);
+	const AID = pkt.AID ?? pkt.accountID;
+	if (AID === SessionStorage_default.AID) return;
+	const member = controller.getPartyMember(AID);
 	if (!member) return;
 	const item = DB.getItemName({
 		ITID: pkt.ITID,
@@ -273896,6 +273917,7 @@ var init_Group = __esmMin((() => {
 			Network.hookPacket(PACKET.ZC.PARTY_REQ_MASTER_TO_JOIN, onAgencyJoinRequest);
 			Network.hookPacket(PACKET.ZC.PARTY_JOIN_REQ_ACK_FROM_MASTER, onAgencyJoinResult);
 			Network.hookPacket(PACKET.ZC.GROUP_ISALIVE, onPartyIsAlive);
+			Network.hookPacket(PACKET.ZC.ITEM_PICKUP_PARTY, onPartyMemberPickup);
 			Network.hookPacket(PACKET.ZC.ITEM_PICKUP_PARTY2, onPartyMemberPickup);
 			Network.hookPacket(PACKET.ZC.NOTIFY_MEMBERINFO_TO_GROUPM, onMemberInfoUpdate);
 			const PartyUI = controller;
@@ -478948,6 +478970,7 @@ function MainEngine$11() {
 	Network.hookPacket(PACKET.ZC.ATTACK_RANGE, onAttackRangeUpdate);
 	Network.hookPacket(PACKET.ZC.BROADCAST, onGlobalAnnounce);
 	Network.hookPacket(PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN, onSpecialItemObtain);
+	Network.hookPacket(PACKET.ZC.BROADCASTING_SPECIAL_ITEM_OBTAIN2, onSpecialItemObtain);
 	Network.hookPacket(PACKET.ZC.BROADCAST2, onGlobalAnnounce);
 	Network.hookPacket(PACKET.ZC.USER_COUNT, onPlayerCountAnswer);
 	Network.hookPacket(PACKET.ZC.NOTIFY_PLAYERCHAT, onPlayerMessage);

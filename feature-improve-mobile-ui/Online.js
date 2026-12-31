@@ -462511,7 +462511,7 @@ function setupShortcutSync(mobileRoot) {
 	};
 	window.addEventListener("keydown", syncOnModifierChange);
 	window.addEventListener("keyup", syncOnModifierChange);
-	window.addEventListener("blur", syncOnModifierChange);
+	window.addEventListener("focus", syncOnModifierChange);
 }
 var ICONS, vec2, mat2, direction$1, rotate, targetPos, movementTimer, MobileUI, _preferences$21, C_LANG_FILE, _texts, guideShownThisSession, GUIDE_SECTIONS, showButtons, C_AUTOTARGET_DELAY, C_TOUCH_CLICK_GUARD, C_LONG_PRESS_DELAY, C_TOUCH_MOVE_TOLERANCE, centerX, centerY, maxDistance, normalizedX, normalizedY, _joystickBase, _joystickThumb, HOTKEY_BINDINGS, MobileUI_default;
 var init_MobileUI = __esmMin((() => {

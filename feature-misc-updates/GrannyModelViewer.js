@@ -510918,6 +510918,7 @@ var init_CharEngine = __esmMin((() => {
 	CharEngine = class CharEngine {
 		static init(server) {
 			BGM.play("01.mp3");
+			Controller$2.setBlockedCharacters([]);
 			MapEngine.needsUIVerUpdate = _server$1 !== server;
 			_server$1 = server;
 			const forceAddress = Configs.get("forceUseAddress");

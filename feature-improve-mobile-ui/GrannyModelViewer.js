@@ -461646,6 +461646,17 @@ function setupShortcutSync(mobileRoot) {
 		attributes: true,
 		attributeFilter: ["style"]
 	});
+	let lastModifierState = `${KEYS.SHIFT}|${KEYS.ALT}|${KEYS.CTRL}`;
+	const syncOnModifierChange = () => {
+		const nextState = `${KEYS.SHIFT}|${KEYS.ALT}|${KEYS.CTRL}`;
+		if (nextState !== lastModifierState) {
+			lastModifierState = nextState;
+			MobileUI.refreshShortcutIcons();
+		}
+	};
+	window.addEventListener("keydown", syncOnModifierChange);
+	window.addEventListener("keyup", syncOnModifierChange);
+	window.addEventListener("blur", syncOnModifierChange);
 }
 var ICONS, vec2, mat2, direction$1, rotate, targetPos, movementTimer, MobileUI, _preferences$21, C_LANG_FILE, _texts, guideShownThisSession, GUIDE_SECTIONS, showButtons, C_AUTOTARGET_DELAY, C_TOUCH_CLICK_GUARD, C_LONG_PRESS_DELAY, C_TOUCH_MOVE_TOLERANCE, centerX, centerY, maxDistance, normalizedX, normalizedY, _joystickBase, _joystickThumb, HOTKEY_BINDINGS, MobileUI_default;
 var init_MobileUI = __esmMin((() => {
@@ -461669,6 +461680,7 @@ var init_MobileUI = __esmMin((() => {
 	init_robrowser_mobileui();
 	init_gl_matrix$1();
 	init_Camera();
+	init_KeyEventHandler();
 	init_BattleMode();
 	init_ProcessCommand();
 	init_StatusIcons();

@@ -176640,6 +176640,7 @@ var init_PacketStructure = __esmMin((() => {
 	};
 	PACKET.ZC.FASTMOVE.size = 10;
 	PACKET.ZC.NAVIGATION_ACTIVE = function PACKET_ZC_NAVIGATION_ACTIVE(fp, end) {
+		if (end - fp.tell() < 25) return;
 		this.type = fp.readUChar();
 		this.flag = fp.readUChar();
 		this.hideWindow = fp.readUChar();
@@ -178800,6 +178801,10 @@ var init_PacketStructure = __esmMin((() => {
 		this.look = fp.readUShort();
 	};
 	PACKET.ZC.ITEM_PICKUP_ACK7.size = PacketVerManager_default.value >= 20181121 ? 69 : 59;
+	PACKET.ZC.UI_OPEN_LEGACY = function PACKET_ZC_UI_OPEN_LEGACY(fp, end) {
+		this.ui_type = fp.readByte();
+	};
+	PACKET.ZC.UI_OPEN_LEGACY.size = 3;
 	PACKET.CH.MAKE_CHAR3 = function PACKET_CH_MAKE_CHAR3() {
 		this.name = "";
 		this.CharNum = 0;
@@ -215281,6 +215286,7 @@ var init_PacketRegister = __esmMin((() => {
 		2608: PACKET.ZC.ACK_REQNAMEALL2,
 		2614: PACKET.ZC.HP_INFO_TINY,
 		2615: PACKET.ZC.ITEM_PICKUP_ACK7,
+		2616: PACKET.ZC.UI_OPEN_LEGACY,
 		2617: PACKET.CH.MAKE_CHAR3,
 		2619: PACKET.ZC.HAT_EFFECT,
 		2625: PACKET.ZC.SKILL_SCALE,
@@ -479917,6 +479923,7 @@ function onBGM(pkt) {
 * @param {object} pkt - PACKET.ZC.NAVIGATION_ACTIVE
 */
 function onNavigation(pkt) {
+	if (typeof pkt.type === "undefined") return;
 	if (pkt.type !== 0) {
 		console.warn(`[PACKET.ZC.NAVIGATION_ACTIVE] navigation type ${pkt.type} not implemented`);
 		return;
@@ -502439,9 +502446,9 @@ function onUIOpen(pkt) {
 	switch (pkt.ui_type) {
 		case 0:
 			if (Configs.get("enableBank")) {
-				const bankCheck = new PACKET.CZ.REQ_BANKING_CHECK();
-				bankCheck.AID = SessionStorage_default.AID;
-				Network.sendPacket(bankCheck);
+				const bankOpen = new PACKET.CZ.REQ_BANK_OPEN();
+				bankOpen.AID = SessionStorage_default.AID;
+				Network.sendPacket(bankOpen);
 			}
 			break;
 		case 1:
@@ -502457,7 +502464,7 @@ function onUIOpen(pkt) {
 			TipBox_default.showTip(pkt.data);
 			break;
 		case 6:
-			Controller$3.getUI().showQuest(pkt.data);
+			Controller$3.getUI().showQuest(pkt.data || 0);
 			break;
 		case 7:
 			if (Configs.get("enableCheckAttendance") && PacketVerManager_default.value >= 20180307) {
@@ -502502,6 +502509,7 @@ function onDressRoomOpen() {
 * Initialize
 */
 function MainEngine$7() {
+	Network.hookPacket(PACKET.ZC.UI_OPEN_LEGACY, onUIOpen);
 	Network.hookPacket(PACKET.ZC.UI_OPEN, onUIOpen);
 	Network.hookPacket(PACKET.ZC.UI_OPEN_V3, onUIOpen);
 	Network.hookPacket(PACKET.ZC.STYLE_CHANGE_RES, onStyleChangeResult);

@@ -385873,7 +385873,7 @@ var init_MapRenderer = __esmMin((() => {
 				MapRenderer._loadRequest = Thread.send("LOAD_MAP", filename, afterFade(loadStep(loadId, onMapComplete)));
 				Background.setLoading(() => {
 					if (loadId !== MapRenderer._loadId) return;
-					MapRenderer.free();
+					MapRenderer.free(true);
 					Renderer.remove();
 					faded = true;
 					waiting.splice(0).forEach((fn) => fn());
@@ -385909,8 +385909,10 @@ var init_MapRenderer = __esmMin((() => {
 		}
 		/**
 		* Clean up data
+		*
+		* @param {boolean} [keepPostProcess=false] - keep post-processing buffers/passes across map-to-map warps
 		*/
-		static free() {
+		static free(keepPostProcess = false) {
 			const gl = Renderer.getContext();
 			EntityManager.free();
 			EntityManager.clearLifeCache();
@@ -385929,7 +385931,8 @@ var init_MapRenderer = __esmMin((() => {
 			Sky_default.free(gl);
 			SoundManager.stop();
 			BGM.stop();
-			VerticalFlip.setActive(false);
+			if (keepPostProcess) VerticalFlip.setActive(false);
+			else PostProcess.clean(gl);
 			Mouse.intersect = false;
 			Cursor.setType(Cursor.ACTION.DEFAULT);
 			this.light = null;
@@ -502674,8 +502677,10 @@ function onStyleChangeResult(pkt) {
 /**
 * The server answers an attendance claim (ZC_ACK_CHECK_ATTENDANCE)
 *
-* As the official client does: 0 updates the open window to the new count,
-* claimed today; 1 says the claim failed and closes it.
+* type 0 updates the open window to the new count (claimed today).
+* type 1 closes the window: on rAthena with feature.attendance_close enabled
+* (default), a successful claim sends type 1 with data > 0 (the new count);
+* a failed claim has data === 0.
 *
 * @param {object} pkt - PACKET.ZC.ACK_CHECK_ATTENDANCE
 */
@@ -502690,7 +502695,8 @@ function onAttendanceReply(pkt) {
 		return;
 	}
 	if (pkt.type === 1) {
-		ChatBox_default.addText(DB.getMessage(3472, "You failed to check. Please try again."), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
+		if (pkt.data > 0) CheckAttendance_default.setData(pkt.data * 10 + 1);
+		else ChatBox_default.addText(DB.getMessage(3472, "You failed to check. Please try again."), ChatBox_default.TYPE.ERROR, ChatBox_default.FILTER.PUBLIC_LOG);
 		if (shown) CheckAttendance_default.onClose();
 	}
 }

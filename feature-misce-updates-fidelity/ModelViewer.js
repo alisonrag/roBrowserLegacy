@@ -241932,6 +241932,10 @@ var init_ShortCutOption = __esmMin((() => {
 	* Remove from window (and so clean up)
 	*/
 	ShortCutOption.onRemove = function() {
+		ShortCutOption.isCapturing = false;
+		this.getRoot().querySelectorAll("td.selected").forEach((el) => {
+			el.classList.remove("selected");
+		});
 		_preferences$38.x = parseInt(this._host.style.left, 10);
 		_preferences$38.y = parseInt(this._host.style.top, 10);
 		_preferences$38.save();
@@ -273776,14 +273780,14 @@ var init_ChatBox = __esmMin((() => {
 			case KEYS.PAGEUP:
 			case KEYS.PAGEDOWN: {
 				if (UIManager.getComponent("ShortCutOption")?.isCapturing) return true;
+				if (!(!activeElement || activeElement === document.body || activeElement.tagName === "CANVAS" || isChatInputFocused || root.contains(activeElement))) return true;
 				if ((!isChatInputFocused || event.ctrlKey || KEYS.CTRL || event.altKey || KEYS.ALT) && ChatBox.processBattleMode(event.which)) {
 					event.preventDefault();
 					event.stopImmediatePropagation();
 					return false;
 				}
-				const ownsFocus = !activeElement || activeElement === document.body || activeElement.tagName === "CANVAS" || isChatInputFocused || root.contains(activeElement);
 				const content = root.querySelector(`.content[data-content="${this.activeTab}"]`);
-				if (!ownsFocus || !content) return true;
+				if (!content) return true;
 				const up = event.which === KEYS.PAGEUP;
 				if (event.ctrlKey) content.scrollTop = up ? 0 : content.scrollHeight;
 				else {

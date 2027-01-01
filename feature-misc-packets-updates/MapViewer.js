@@ -88370,12 +88370,13 @@ var init_WebGL = __esmMin((() => {
 	};
 }));
 // src/Renderer/Effects/PostProcess.js
-var _effects, _activeEffects, _readFbo, _writeFbo, PostProcess;
+var _effects, _activeEffects, _ready, _readFbo, _writeFbo, PostProcess;
 var init_PostProcess = __esmMin((() => {
 	init_Graphics();
 	init_PerfProbe();
 	_effects = [];
 	_activeEffects = [];
+	_ready = /* @__PURE__ */ new Set();
 	_readFbo = null;
 	_writeFbo = null;
 	PostProcess = class PostProcess {
@@ -88390,7 +88391,25 @@ var init_PostProcess = __esmMin((() => {
 				return;
 			}
 			_effects.push(module);
-			module.init(gl);
+		}
+		/**
+		* Whether the built-in passes are registered. They stay registered across
+		* map changes, until clean().
+		* @return {boolean}
+		*/
+		static isRegistered() {
+			return _effects.length > 0;
+		}
+		/**
+		* Run a module's init() once, until it is cleaned.
+		* @param {ShaderModule} module
+		* @param {WebGLRenderingContext} gl
+		*/
+		static setUp(module, gl) {
+			if (!_ready.has(module)) {
+				_ready.add(module);
+				module.init(gl);
+			}
 		}
 		/**
 		* Prepare the pipeline for the scene rendering.
@@ -88399,6 +88418,7 @@ var init_PostProcess = __esmMin((() => {
 		*/
 		static prepare(gl) {
 			_activeEffects = _effects.filter((e) => e.isActive());
+			for (let i = 0; i < _activeEffects.length; i++) PostProcess.setUp(_activeEffects[i], gl);
 			this.validateBuffers(gl);
 			if (_activeEffects.length > 0) PostProcess.beforeRenderPass(gl, _writeFbo);
 			else PostProcess.beforeRenderPass(gl, null);
@@ -88470,10 +88490,8 @@ var init_PostProcess = __esmMin((() => {
 		* restart Modules when crashs
 		*/
 		static restartModules(gl) {
-			_activeEffects.forEach((module) => {
-				module.clean(gl);
-				module.init(gl);
-			});
+			_ready.forEach((module) => module.clean(gl));
+			_ready.clear();
 			_activeEffects = [];
 			if (_readFbo) {
 				if (gl.isTexture(_readFbo.texture)) gl.deleteTexture(_readFbo.texture);
@@ -88497,7 +88515,7 @@ var init_PostProcess = __esmMin((() => {
 			const scaledHeight = Math.floor(height * scale);
 			_readFbo = this.createFbo(gl, scaledWidth, scaledHeight, _readFbo);
 			_writeFbo = this.createFbo(gl, scaledWidth, scaledHeight, _writeFbo);
-			_effects.forEach((module) => {
+			_ready.forEach((module) => {
 				if (module.recreateFbo) module.recreateFbo(gl, scaledWidth, scaledHeight);
 			});
 		}
@@ -88505,7 +88523,8 @@ var init_PostProcess = __esmMin((() => {
 		* Clean current registered modules
 		*/
 		static clean(gl) {
-			_effects.forEach((module) => module.clean(gl));
+			_ready.forEach((module) => module.clean(gl));
+			_ready.clear();
 			_effects = [];
 			_activeEffects = [];
 			if (_readFbo) {
@@ -385658,8 +385677,10 @@ function onAnimatedModelComplete(data) {
 * Register PostProcessing Modules in pass order
 */
 function registerPostProcessModules(gl) {
-	if (WebGL_default.detectBadWebGL(gl)) GraphicsSettings.bloom = false;
-	else PostProcess.register(Bloom, gl);
+	const badWebGL = WebGL_default.detectBadWebGL(gl);
+	if (badWebGL) GraphicsSettings.bloom = false;
+	if (PostProcess.isRegistered()) return;
+	if (!badWebGL) PostProcess.register(Bloom, gl);
 	PostProcess.register(GaussianBlur, gl);
 	PostProcess.register(FXAA, gl);
 	PostProcess.register(CAS, gl);
@@ -385944,7 +385965,7 @@ var init_MapRenderer = __esmMin((() => {
 			Sky_default.free(gl);
 			SoundManager.stop();
 			BGM.stop();
-			PostProcess.clean(gl);
+			VerticalFlip.setActive(false);
 			Mouse.intersect = false;
 			Cursor.setType(Cursor.ACTION.DEFAULT);
 			this.light = null;

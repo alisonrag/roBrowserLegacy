@@ -238800,9 +238800,9 @@ function createWinStats({ name, htmlText, cssText, hasTraits }) {
 				_preferences.show = this._host.style.display !== "none";
 				_preferences.x = parseInt(this._host.style.left, 10);
 				_preferences.y = parseInt(this._host.style.top, 10);
+				const panel = _root.querySelector(".panel");
+				_preferences.reduce = panel ? panel.style.display === "none" : false;
 			}
-			const panel = _root.querySelector(".panel");
-			_preferences.reduce = panel ? panel.style.display === "none" : false;
 			const traitsEl = hasTraits && _root.querySelector(".traits_component");
 			if (traitsEl) _preferences.traits = traitsEl.style.display !== "none";
 			_preferences.save();
@@ -271057,6 +271057,7 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 		};
 	})();
 	function onDragOver(event) {
+		if (SwitchEquip_default._host && event.composedPath().includes(SwitchEquip_default._host)) return false;
 		if (window._OBJ_DRAG_) {
 			const data = window._OBJ_DRAG_;
 			if (data.type === "item") {
@@ -271087,6 +271088,7 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 		return false;
 	}
 	function onDrop(event) {
+		if (SwitchEquip_default._host && event.composedPath().includes(SwitchEquip_default._host)) return false;
 		let item, data;
 		event.stopImmediatePropagation();
 		try {

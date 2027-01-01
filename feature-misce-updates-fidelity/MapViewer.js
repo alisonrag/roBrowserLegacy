@@ -272754,6 +272754,24 @@ function _root$9() {
 	return ChatBox._shadow || ChatBox._host;
 }
 /**
+* Return true when `el` or one of its ancestors can scroll vertically, so
+* Page Up / Page Down should be left to that control rather than dispatched.
+*
+* @param {Element|null} el
+* @return {boolean}
+*/
+function hasScrollableTarget(el) {
+	let cur = el;
+	while (cur && cur !== document.body && cur !== document.documentElement) {
+		if (cur.scrollHeight > cur.clientHeight) {
+			const overflowY = getComputedStyle(cur).overflowY;
+			if (overflowY === "auto" || overflowY === "scroll") return true;
+		}
+		cur = cur.parentElement || cur.getRootNode()?.host || null;
+	}
+	return false;
+}
+/**
 * Whether an Alt/Option keydown produces a different printable character than its key
 * (macOS Option layer, dead keys), i.e. the user is typing rather than using a hotkey.
 * @param {KeyboardEvent} event
@@ -273751,14 +273769,15 @@ var init_ChatBox = __esmMin((() => {
 			case KEYS.PAGEUP:
 			case KEYS.PAGEDOWN: {
 				if (UIManager.getComponent("ShortCutOption")?.isCapturing) return true;
-				if (!(!activeElement || activeElement === document.body || activeElement.tagName === "CANVAS" || isChatInputFocused || root.contains(activeElement))) return true;
+				const ownsFocus = !activeElement || activeElement === document.body || activeElement.tagName === "CANVAS" || isChatInputFocused || root.contains(activeElement);
+				if (!ownsFocus && hasScrollableTarget(activeElement)) return true;
 				if ((!isChatInputFocused || event.ctrlKey || KEYS.CTRL || event.altKey || KEYS.ALT) && ChatBox.processBattleMode(event.which)) {
 					event.preventDefault();
 					event.stopImmediatePropagation();
 					return false;
 				}
 				const content = root.querySelector(`.content[data-content="${this.activeTab}"]`);
-				if (!content) return true;
+				if (!ownsFocus || !content) return true;
 				const up = event.which === KEYS.PAGEUP;
 				if (event.ctrlKey) content.scrollTop = up ? 0 : content.scrollHeight;
 				else {

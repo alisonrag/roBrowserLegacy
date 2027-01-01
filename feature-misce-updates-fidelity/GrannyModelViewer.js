@@ -273721,6 +273721,12 @@ var init_ChatBox = __esmMin((() => {
 				return true;
 			case KEYS.PAGEUP:
 			case KEYS.PAGEDOWN: {
+				if (UIManager.getComponent("ShortCutOption")?.isCapturing) return true;
+				if ((!isChatInputFocused || event.ctrlKey || KEYS.CTRL || event.altKey || KEYS.ALT) && ChatBox.processBattleMode(event.which)) {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					return false;
+				}
 				const ownsFocus = !activeElement || activeElement === document.body || activeElement.tagName === "CANVAS" || isChatInputFocused || root.contains(activeElement);
 				const content = root.querySelector(`.content[data-content="${this.activeTab}"]`);
 				if (!ownsFocus || !content) return true;
@@ -469877,7 +469883,7 @@ var init_CashShop$1 = __esmMin((() => {
 	/** Kinds of items the cart holds */
 	MAX_CART_ITEMS = 8;
 	/** Amount of one item the cart holds */
-	MAX_ITEM_AMOUNT = 100;
+	MAX_ITEM_AMOUNT = 99;
 	CashShop_default = UIManager.addComponent(CashShop);
 }));
 // src/UI/Components/ItemReform/ItemReform.html?raw

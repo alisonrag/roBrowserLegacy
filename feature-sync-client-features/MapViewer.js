@@ -277313,10 +277313,10 @@ function redraw(tab) {
 	restoreCooldowns();
 }
 /**
-* @return {boolean} the server keeps a second hotkey bar (packets 0x0b20 / 0x0b21 / 0x0b22)
+* @return {boolean} whether the current server session keeps a second hotkey bar (0x0b20 / 0x0b21 / 0x0b22)
 */
 function hasTabs() {
-	return PacketVerManager_default.value >= 20190403;
+	return _serverHasTabs;
 }
 /**
 * @return {number} the bar shown: 0, or 1 for the second one
@@ -278000,7 +278000,7 @@ function haveHotkeysChanged(currentData) {
 	if (!_lastServerHotkeys) return true;
 	return JSON.stringify(currentData) !== JSON.stringify(_lastServerHotkeys);
 }
-var ShortCut, _list$4, _rowCount, _lastServerHotkeys, _tabLists, _rotations, _cooldownEnds, _globalCooldownEnd, _cooldownSlots, _cooldownRaf$1, _preferences$28, ShortCut_default;
+var ShortCut, _list$4, _rowCount, _lastServerHotkeys, _tabLists, _serverHasTabs, _rotations, _cooldownEnds, _globalCooldownEnd, _cooldownSlots, _cooldownRaf$1, _preferences$28, ShortCut_default;
 var init_ShortCut = __esmMin((() => {
 	init_DBManager();
 	init_ItemType();
@@ -278049,6 +278049,10 @@ var init_ShortCut = __esmMin((() => {
 	* @var {Array} hotkeys of each bar (the official "Switch Hotkey Bar" has two)
 	*/
 	_tabLists = [null, null];
+	/**
+	* @var {boolean} whether the current server session sent SHORTCUT_KEY_LIST_V4
+	*/
+	_serverHasTabs = false;
 	/**
 	* @var {Array} row shift of each bar (CZ_SHORTCUTKEYBAR_ROTATE): the first row
 	* shown is that row of the bar's list
@@ -278220,9 +278224,13 @@ var init_ShortCut = __esmMin((() => {
 		_rowCount = 0;
 		_tabLists[0] = _tabLists[1] = null;
 		_rotations[0] = _rotations[1] = 0;
+		_serverHasTabs = false;
 		_cooldownEnds.clear();
 		_globalCooldownEnd = 0;
-		ShortCut.getRoot().querySelectorAll(".container").forEach((el) => {
+		const root = ShortCut.getRoot();
+		root.querySelector("#ShortCut")?.classList.remove("tabs");
+		root.querySelector(".btn-bar")?.classList.remove("active");
+		root.querySelectorAll(".container").forEach((el) => {
 			el.innerHTML = "";
 		});
 	};
@@ -278253,7 +278261,13 @@ var init_ShortCut = __esmMin((() => {
 	*
 	* @param {Array} shortcut list
 	*/
-	ShortCut.setList = function setList(list, tab = 0, rotate = 0) {
+	ShortCut.setList = function setList(list, tab = 0, rotate = 0, tabbed = false) {
+		if (tabbed || tab === 1) {
+			_serverHasTabs = true;
+			const root = ShortCut.getRoot();
+			root.querySelector("#ShortCut")?.classList.toggle("tabs", true);
+			root.querySelector(".btn-bar")?.classList.toggle("active", getTab() === 1);
+		}
 		_tabLists[tab] = list.map(copySlot);
 		_rotations[tab] = ((rotate | 0) % 4 + 4) % 4;
 		if (tab === getTab()) drawList(rotateList(_tabLists[tab], _rotations[tab]));
@@ -494943,7 +494957,8 @@ function onSkillMessage(pkt) {
 */
 function onShortCutList(pkt) {
 	const tab = pkt.tab === 1 ? 1 : 0;
-	ShortCut_default.setList(pkt.ShortCutKey, tab, pkt.rotate || 0);
+	const tabbed = pkt instanceof PACKET.ZC.SHORTCUT_KEY_LIST_V4 || "tab" in pkt;
+	ShortCut_default.setList(pkt.ShortCutKey, tab, pkt.rotate || 0, tabbed);
 	if (tab === 0) QuickSlot_default.setList(pkt.ShortCutKey);
 }
 /**

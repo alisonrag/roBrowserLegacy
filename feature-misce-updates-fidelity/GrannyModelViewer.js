@@ -244126,6 +244126,18 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 	const skillDependencyTree = [];
 	let skillJobId = null;
 	let rememberChoice = /* @__PURE__ */ new Map();
+	let _planRevision = 0;
+	let _applyPrompt = null;
+	/**
+	* Close any open Apply confirmation prompt and invalidate pending submissions.
+	*/
+	function invalidateApplyPrompt() {
+		_planRevision++;
+		if (_applyPrompt) {
+			_applyPrompt.remove();
+			_applyPrompt = null;
+		}
+	}
 	const hasSkills = [];
 	let _justDragged = false;
 	/** Descriptions follow the mouse: View Skill Info, or the mini list's hover */
@@ -244168,7 +244180,16 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 				onResetChoice(this);
 			});
 			root.querySelector(".apply")?.addEventListener("click", () => {
-				UIManager.showPromptBox(DB.getMessage(1377, "Once used, skill points cannot be re-allocated. Would you like to use the skill points?"), "ok", "cancel", () => onApplyChoice(this));
+				invalidateApplyPrompt();
+				const submittedPlan = new Map(Array.from(rememberChoice, ([id, entry]) => [id, { ...entry }]));
+				const submittedRevision = _planRevision;
+				const submittedJobId = skillJobId;
+				_applyPrompt = UIManager.showPromptBox(DB.getMessage(1377, "Once used, skill points cannot be re-allocated. Would you like to use the skill points?"), "ok", "cancel", () => {
+					_applyPrompt = null;
+					onApplyChoice(this, submittedPlan, submittedRevision, submittedJobId);
+				}, () => {
+					_applyPrompt = null;
+				});
 			});
 		}
 		const levelupBtn = root.querySelector(".btn.levelup");
@@ -244325,6 +244346,7 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 		if (cb) cb.checked = _preferences.skillInfo;
 	};
 	Component.onRemove = function onRemove() {
+		invalidateApplyPrompt();
 		closeCastingInfo();
 		if (_btnLevelUp && _btnLevelUp.parentNode) _btnLevelUp.remove();
 		_preferences.show = this.ui.is(":visible");
@@ -244471,6 +244493,7 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 			availablePoints: _points
 		});
 		if (!result) return;
+		invalidateApplyPrompt();
 		rememberChoice = result.plan;
 		totalCounter = result.cost;
 		renderRememberChoice(root);
@@ -244872,9 +244895,10 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 		_preferences.save();
 		resize(comp, _preferences.width, _preferences.height);
 	}
-	function onApplyChoice(comp) {
+	function onApplyChoice(comp, submittedPlan, submittedRevision, submittedJobId) {
+		if (submittedRevision !== _planRevision || submittedJobId !== skillJobId || !comp._host?.isConnected || comp._host.style.display === "none") return;
 		const order = createSkillUpgradeOrder({
-			plan: rememberChoice,
+			plan: submittedPlan,
 			ownedSkills: hasSkills,
 			skillInfo: SkillInfo,
 			skillTreeView: SkillTreeView,
@@ -244889,6 +244913,7 @@ function createSkillList({ name, htmlText, cssText, hasTabs = false, showDescOnM
 		onResetChoice(comp);
 	}
 	function onResetChoice(comp) {
+		invalidateApplyPrompt();
 		const root = comp.getRoot();
 		rememberChoice.forEach((_choice, skillId) => {
 			const skill = hasSkills[skillId];
@@ -268519,7 +268544,7 @@ var init_InventoryCommon = __esmMin((() => {
 	* First packet version with CZ_REQ_ONECLICK_ITEMIDENTIFY; older clients keep
 	* Ctrl + right click as a plain right click (the item's description)
 	*/
-	ONECLICK_IDENTIFY_PACKETVER = 20150513;
+	ONECLICK_IDENTIFY_PACKETVER = 20141119;
 }));
 // src/UI/Components/Inventory/InventoryV0/InventoryV0.js
 var InventoryV0_default;
@@ -460927,6 +460952,7 @@ function attachDraggable(component, handle) {
 			Mouse.screen.x = event.touches[0].pageX;
 			Mouse.screen.y = event.touches[0].pageY;
 		} else if (event.which !== 1) return;
+		if (typeof component.canStartDrag === "function" && !component.canStartDrag(event)) return;
 		const x = host.offsetLeft - Mouse.screen.x;
 		const y = host.offsetTop - Mouse.screen.y;
 		const width = host.offsetWidth;
@@ -519928,6 +519954,9 @@ function createWinLogin({ name, htmlText, cssText }) {
 		});
 	};
 	Component.onAppend = function onAppend() {
+		const isTokenMode = Configs.get("loginMode") === "token";
+		_inputUsername.maxLength = isTokenMode ? 51 : 24;
+		_inputPassword.maxLength = isTokenMode ? 32 : 24;
 		_inputUsername.value = _preferences.saveID ? _preferences.ID : "";
 		_inputPassword.value = "";
 		updateSaveButton();

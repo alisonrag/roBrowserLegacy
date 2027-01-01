@@ -238587,7 +238587,12 @@ function createWinStats({ name, htmlText, cssText, hasTraits }) {
 		});
 		const toggleReduce = () => {
 			const panel = _root.querySelector(".panel");
-			if (panel) panel.style.display = panel.style.display === "none" ? "" : "none";
+			if (panel) {
+				const reduced = panel.style.display !== "none";
+				panel.style.display = reduced ? "none" : "";
+				_preferences.reduce = reduced;
+				_preferences.save();
+			}
 		};
 		const miniBtn = _root.querySelector(".titlebar .mini");
 		if (miniBtn) {
@@ -238610,7 +238615,7 @@ function createWinStats({ name, htmlText, cssText, hasTraits }) {
 			if (viewTraitsBtn) viewTraitsBtn.addEventListener("mousedown", () => toggleTraits());
 		}
 		const panel = _root.querySelector(".panel");
-		if (panel && _preferences.reduce) panel.style.display = "none";
+		if (panel && _preferences.reduce && !_embedAnchor) panel.style.display = "none";
 		if (hasTraits) setTraitsVisible(_preferences.traits !== false);
 	};
 	Component.stack = [];
@@ -238648,6 +238653,8 @@ function createWinStats({ name, htmlText, cssText, hasTraits }) {
 			attributes: true,
 			attributeFilter: ["style"]
 		});
+		const panel = _root?.querySelector(".panel");
+		if (panel) panel.style.display = "";
 		this._host.style.display = "";
 	};
 	Component.unembed = function unembed() {
@@ -238657,6 +238664,8 @@ function createWinStats({ name, htmlText, cssText, hasTraits }) {
 			_embedObserver = null;
 		}
 		_embedAnchor = null;
+		const panel = _root?.querySelector(".panel");
+		if (panel) panel.style.display = _preferences.reduce ? "none" : "";
 		this._host.style.display = "none";
 	};
 	Component.isEmbedded = function isEmbedded() {
@@ -271073,6 +271082,7 @@ function createEquipment({ name, htmlText, cssText, entityRender = true, enchant
 		if (window._OBJ_DRAG_) {
 			const data = window._OBJ_DRAG_;
 			if (data.type === "item") {
+				if (data.from === "SwitchEquip" && PacketVerManager_default.value >= 20170502) event.preventDefault();
 				const item = data.data;
 				if ((item.type === ItemType_default.WEAPON || item.type === ItemType_default.ARMOR || item.type === ItemType_default.SHADOWGEAR) && item.IsIdentified && !item.IsDamaged) {
 					const selector = getSelectorFromLocation$1("location" in item ? item.location : item.WearLocation);
@@ -383042,20 +383052,22 @@ function getIndexFromButtons(btn, set) {
 function prepare() {
 	if (!this.__loaded) {
 		const oldonChange = ShortCut_default.onChange;
-		ShortCut_default.onChange = function(index, isSkill, ID, count) {
-			oldonChange.call(ShortCut_default, index, isSkill, ID, count);
+		ShortCut_default.onChange = function(index, isSkill, ID, count, ...rest) {
+			oldonChange.call(ShortCut_default, index, isSkill, ID, count, ...rest);
 			JoystickUIRenderer_default.updateByIndex(index);
 		};
-		const oldSetList = ShortCut_default.setList;
-		ShortCut_default.setList = function(...args) {
-			oldSetList.apply(ShortCut_default, args);
-			JoystickUIRenderer_default.sync();
-		};
-		const oldSetTab = ShortCut_default.setTab;
-		ShortCut_default.setTab = function(...args) {
-			oldSetTab.apply(ShortCut_default, args);
-			JoystickUIRenderer_default.sync();
-		};
+		for (const method of [
+			"setList",
+			"setTab",
+			"rotate"
+		]) {
+			const orig = ShortCut_default[method];
+			if (typeof orig === "function") ShortCut_default[method] = function(...args) {
+				const res = orig.apply(ShortCut_default, args);
+				JoystickUIRenderer_default.sync();
+				return res;
+			};
+		}
 		const oldSetElement = ShortCut_default.setElement;
 		ShortCut_default.setElement = function(isSkill, ID, count) {
 			oldSetElement.call(ShortCut_default, isSkill, ID, count);
@@ -454191,6 +454203,7 @@ function resetUI() {
 		box.innerHTML = "";
 	});
 	const zenySend = root.querySelector(".zeny.send");
+	_lastValidZeny = "0";
 	if (zenySend) {
 		zenySend.value = "0";
 		zenySend.classList.remove("disabled");
@@ -454215,7 +454228,12 @@ function prettifyZeny$2(value) {
 * @param {HTMLInputElement} input
 */
 function onZenyInput(input) {
-	if (/[^\d,]/.test(input.value)) UIManager.showMessageBox(DB.getMessage(602, "Only the numbers (0~9) are available."), "ok");
+	if (/[^\d,]/.test(input.value)) {
+		UIManager.showMessageBox(DB.getMessage(602, "Only the numbers (0~9) are available."), "ok");
+		input.value = _lastValidZeny;
+		if (_lastValidZeny === "0") input.setSelectionRange?.(0, input.value.length);
+		return;
+	}
 	let zeny = parseZeny(input.value);
 	if (zeny > 1e9) {
 		UIManager.showMessageBox(DB.getMessage(2467, "You entered more than 1 Billion Zeny, the price will be set to 1 Billion Zeny."), "ok");
@@ -454224,6 +454242,7 @@ function onZenyInput(input) {
 	const caret = input.selectionStart ?? input.value.length;
 	const digitsBefore = input.value.slice(0, caret).replace(/\D/g, "").length;
 	input.value = prettifyZeny$2(zeny);
+	_lastValidZeny = input.value;
 	let position = 0;
 	for (let seen = 0; position < input.value.length && seen < digitsBefore; position++) if (/\d/.test(input.value[position])) seen++;
 	if (zeny === 0) input.setSelectionRange?.(0, input.value.length);
@@ -454266,7 +454285,13 @@ function onCancel() {
 */
 function onConclude() {
 	const zenySend = Trade.getRoot().querySelector(".zeny.send");
-	let zeny = parseZeny(zenySend ? zenySend.value : "0");
+	const raw = zenySend ? zenySend.value : "0";
+	if (/[^\d,]/.test(raw)) {
+		UIManager.showMessageBox(DB.getMessage(602, "Only the numbers (0~9) are available."), "ok");
+		if (zenySend) zenySend.value = _lastValidZeny;
+		return;
+	}
+	let zeny = parseZeny(raw);
 	zeny = Math.min(Math.max(0, zeny), SessionStorage_default.zeny);
 	onRequestAddItem(0, zeny);
 	Trade.onConclude();
@@ -454358,7 +454383,7 @@ function onItemInfo$12(event, itemEl) {
 	event.stopImmediatePropagation();
 	event.preventDefault();
 }
-var Trade, _tmpCount, _send, _recv, Trade_default;
+var Trade, _tmpCount, _send, _recv, _lastValidZeny, Trade_default;
 var init_Trade$1 = __esmMin((() => {
 	init_DBManager();
 	init_Client();
@@ -454538,6 +454563,7 @@ var init_Trade$1 = __esmMin((() => {
 			if (icon && icon.closest(".box.recv")) icon.style.backgroundImage = `url(${data})`;
 		});
 	};
+	_lastValidZeny = "0";
 	Trade.inventoryTransferPriority = InventoryItemTransferPriority.TRADE;
 	Trade.receiveInventoryItemStack = function receiveInventoryItemStack(item) {
 		const sendBox = Trade.getRoot().querySelector(".box.send");
@@ -464960,7 +464986,7 @@ function onDrop$7(event, index) {
 function change(isSkill, id, count, index) {
 	setEntry(_entries$1, isSkill, id, count, index, usesLevel).forEach((slot) => {
 		const entry = _entries$1[slot];
-		ShortCut_default.onChange(36 + slot, entry.isSkill, entry.ID, entry.count);
+		ShortCut_default.onChange(36 + slot, entry.isSkill, entry.ID, entry.count, 0);
 		if (!entry.ID) setDelay(slot, 0);
 	});
 	QuickSlot.refresh();
@@ -495562,13 +495588,14 @@ var init_Skill = __esmMin((() => {
 	* @param {number} ID
 	* @param {number} count / level
 	*/
-	ShortCut_default.onChange = function onChange(index, isSkill, ID, count) {
+	ShortCut_default.onChange = function onChange(index, isSkill, ID, count, tab) {
+		const hasExplicitTab = tab !== void 0;
 		let pkt;
 		if (PacketVerManager_default.value >= 20190522) {
 			pkt = new PACKET.CZ.SHORTCUT_KEY_CHANGE2();
-			pkt.tab = ShortCut_default.getTab();
+			pkt.tab = hasExplicitTab ? tab : ShortCut_default.getTab();
 		} else pkt = new PACKET.CZ.SHORTCUT_KEY_CHANGE1();
-		pkt.Index = ShortCut_default.toServerIndex(index);
+		pkt.Index = hasExplicitTab ? index : ShortCut_default.toServerIndex(index);
 		pkt.ShortCutKey.isSkill = isSkill ? 1 : 0;
 		pkt.ShortCutKey.ID = ID;
 		pkt.ShortCutKey.count = count;

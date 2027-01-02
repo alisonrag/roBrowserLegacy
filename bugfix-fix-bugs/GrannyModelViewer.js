@@ -152519,6 +152519,10 @@ var init_Background = __esmMin((() => {
 		*/
 		static _removal = null;
 		/**
+		* @var {number} generation counter to invalidate stale async image/transition callbacks
+		*/
+		static _generation = 0;
+		/**
 		* Initialize Background component
 		*
 		* @param {Array} loading - Array of loading filenames stored in clientinfo.xml
@@ -152560,9 +152564,12 @@ var init_Background = __esmMin((() => {
 		* @param {function} callback once the image is loaded (optional)
 		*/
 		static setImage(filename, callback) {
+			const gen = ++Background._generation;
 			const exist = !!_container.parentNode;
 			Background._progress = -1;
 			Background._removal = null;
+			_container.style.zIndex = "1";
+			_canvas$2.style.zIndex = "2";
 			_container.innerHTML = "";
 			_container.style.backgroundImage = "none";
 			render$16();
@@ -152584,12 +152591,14 @@ var init_Background = __esmMin((() => {
 				filename.forEach((file, index) => {
 					const fullPath = DB.INTERFACE_PATH + file;
 					Client.loadFile(fullPath, (url) => {
+						if (gen !== Background._generation) return;
 						divs[index].style.backgroundImage = `url(${url})`;
 						loadedCount++;
 						if (loadedCount === total) {
 							if (exist && callback) callback();
 						}
 					}, () => {
+						if (gen !== Background._generation) return;
 						loadedCount++;
 						if (loadedCount === total) {
 							if (exist && callback) callback();
@@ -152599,16 +152608,19 @@ var init_Background = __esmMin((() => {
 			} else {
 				const fullPath = DB.INTERFACE_PATH + filename;
 				Client.loadFile(fullPath, (url) => {
+					if (gen !== Background._generation) return;
 					Object.assign(_container.style, {
 						backgroundImage: `url(${url})`,
 						backgroundSize: "100% 100%"
 					});
 					if (exist && callback) callback();
 				}, () => {
+					if (gen !== Background._generation) return;
 					if (exist && callback) callback();
 				});
 			}
 			if (!exist) transition(() => {
+				if (gen !== Background._generation) return;
 				document.body.appendChild(_container);
 				document.body.appendChild(_canvas$2);
 				if (callback) callback();
@@ -152663,11 +152675,13 @@ var init_Background = __esmMin((() => {
 		* @param {function} callback once the overlay hide the window (optional)
 		*/
 		static remove(callback) {
+			const gen = ++Background._generation;
 			const removal = { zIndex: [_container.style.zIndex, _canvas$2.style.zIndex] };
 			Background._removal = removal;
 			_container.style.zIndex = "1008";
 			_canvas$2.style.zIndex = "1009";
 			transition(() => {
+				if (gen !== Background._generation) return;
 				if (Background._removal !== removal) [_container.style.zIndex, _canvas$2.style.zIndex] = removal.zIndex;
 				else {
 					Background._removal = null;
@@ -152680,6 +152694,26 @@ var init_Background = __esmMin((() => {
 				}
 				if (callback) callback();
 			});
+		}
+		/**
+		* Immediately dismiss any active loading/login background and cancel pending callbacks.
+		* Used during disconnect/error recovery so loading screens cannot cover recovery dialogs.
+		*/
+		static clear() {
+			Background._generation++;
+			Background._removal = null;
+			Background._progress = -1;
+			if (Background._overlayAnim) {
+				Background._overlayAnim.stop();
+				Background._overlayAnim = null;
+			}
+			if (_overlay.parentNode) _overlay.parentNode.removeChild(_overlay);
+			_container.style.zIndex = "1";
+			_canvas$2.style.zIndex = "2";
+			if (_container.parentNode) _container.parentNode.removeChild(_container);
+			if (_canvas$2.parentNode) _canvas$2.parentNode.removeChild(_canvas$2);
+			_container.innerHTML = "";
+			_container.style.backgroundImage = "none";
 		}
 		/**
 		* Adding progress bar to background
@@ -253933,7 +253967,6 @@ var init_StatusIcons = __esmMin((() => {
 	*/
 	StatusIcons.onRemove = function onRemove() {
 		Renderer.stop(rendering$1);
-		StatusIcons.clean();
 	};
 	/**
 	* The statuses shown, as the client keeps them: the
@@ -259905,6 +259938,12 @@ function createBasicInfo(config) {
 		_preferences.magnet_left = this.magnet.LEFT;
 		_preferences.magnet_right = this.magnet.RIGHT;
 		_preferences.save();
+	};
+	/**
+	* Reset per-character cached stats and DOM on map/session exit (not temporary teleport detach).
+	*/
+	Component.clean = function clean() {
+		const root = this.__loaded ? this.getRoot() : null;
 		this.base_exp = 0;
 		this.base_exp_next = 1;
 		this.job_exp = 0;
@@ -454820,6 +454859,7 @@ function Init$10() {
 	this.onFocusEnd = EntityControl.onFocusEnd;
 	this.onRoomEnter = EntityControl.onRoomEnter;
 	this.onContextMenu = EntityControl.onContextMenu;
+	this.isOwnEntity = EntityControl.isOwnEntity;
 	this.canAttackEntity = EntityControl.canAttackEntity;
 }
 var mat4$3, vec2$1, _matrix, EntityControl;
@@ -454868,15 +454908,17 @@ var init_EntityControl = __esmMin((() => {
 				case Entity.TYPE_PC:
 				case Entity.TYPE_ELEM:
 				case Entity.TYPE_HOM:
-				case Entity.TYPE_MERC: {
-					if ((KEYS.SHIFT === true || Controls_default.noshift === true) && this !== SessionStorage_default.Entity) {
+				case Entity.TYPE_MERC:
+					if (this.isOwnEntity()) {
+						if (!Camera.action.active) Cursor.setType(Cursor.ACTION.DEFAULT);
+						break;
+					}
+					if (KEYS.SHIFT === true || Controls_default.noshift === true || this.canAttackEntity()) {
 						if (!Camera.action.active) Cursor.setType(Cursor.ACTION.ATTACK);
 						break;
 					}
-					const action = this.canAttackEntity() ? Cursor.ACTION.ATTACK : Cursor.ACTION.DEFAULT;
-					if (!Camera.action.active) Cursor.setType(action);
+					if (!Camera.action.active) Cursor.setType(Cursor.ACTION.DEFAULT);
 					break;
-				}
 				case Entity.TYPE_MOB:
 				case Entity.TYPE_UNIT:
 				case Entity.TYPE_NPC_ABR:
@@ -455007,7 +455049,7 @@ var init_EntityControl = __esmMin((() => {
 				case Entity.TYPE_PC:
 				case Entity.TYPE_ELEM:
 				case Entity.TYPE_HOM:
-				case Entity.TYPE_MERC: if (KEYS.SHIFT === false && Controls_default.noshift === false && !this.canAttackEntity()) {
+				case Entity.TYPE_MERC: if (!(!this.isOwnEntity() && (KEYS.SHIFT === true || Controls_default.noshift === true || this.canAttackEntity()))) {
 					if (!Camera.action.active) Cursor.setType(Cursor.ACTION.DEFAULT);
 					if (!SessionStorage_default.TouchTargeting && !SessionStorage_default.autoFollow) break;
 				}
@@ -455211,9 +455253,11 @@ var init_EntityControl = __esmMin((() => {
 			}
 			return false;
 		}
+		static isOwnEntity() {
+			return this === SessionStorage_default.Entity || SessionStorage_default.homunId > 0 && this.GID === SessionStorage_default.homunId || SessionStorage_default.mercId > 0 && this.GID === SessionStorage_default.mercId || SessionStorage_default.elementalId > 0 && this.GID === SessionStorage_default.elementalId;
+		}
 		static canAttackEntity() {
-			if (this === SessionStorage_default.Entity || SessionStorage_default.homunId && this.GID === SessionStorage_default.homunId || SessionStorage_default.mercId && this.GID === SessionStorage_default.mercId) return false;
-			if (SessionStorage_default.mapState.isNoLockOn) return false;
+			if (this.isOwnEntity() || SessionStorage_default.mapState.isNoLockOn) return false;
 			else if (SessionStorage_default.mapState.showBFCounter || SessionStorage_default.mapState.isBattleField) return (this.battleTeam || 0) !== SessionStorage_default.battleTeam;
 			else if (SessionStorage_default.mapState.isPVP) {
 				if (SessionStorage_default.hasParty && controller.isGroupMember(this.display.name)) return false;
@@ -467418,7 +467462,7 @@ function onMouseUp(event) {
 					ET.TYPE_ELEM,
 					ET.TYPE_HOM,
 					ET.TYPE_MERC
-				].includes(entity.objecttype) && !SessionStorage_default.mapState.isNoLockOn && (entity.canAttackEntity() || Controls_default.noshift || KEYS.SHIFT);
+				].includes(entity.objecttype) && !entity.isOwnEntity() && !SessionStorage_default.mapState.isNoLockOn && (entity.canAttackEntity() || Controls_default.noshift || KEYS.SHIFT);
 				if (!SessionStorage_default.TouchTargeting && (Controls_default.noctrl === false || !isMobTarget && !isPlayerAttackTarget)) {
 					EntityManager.setFocusEntity(null);
 					entity.onFocusEnd();
@@ -509918,7 +509962,8 @@ function onConnectionAccepted$2(pkt) {
 function onConnectionRefused$2(pkt) {
 	cleanupMapSession({
 		closeNetwork: true,
-		stopAudio: true
+		stopAudio: true,
+		clearBackground: true
 	});
 	UIManager.showErrorBox(DB.getMessage(9));
 }
@@ -510111,6 +510156,7 @@ function cleanGameUI() {
 	EntryQueueEngine.clean();
 	AgencyJoinRequest_default.clean();
 	const tasks = [
+		[BasicInfoController, "clean"],
 		[BasicInfoController, "remove"],
 		[PlayerViewEquipController, "remove"],
 		[StatusIcons_default, "clean"],
@@ -510149,14 +510195,16 @@ function onExitFail(pkt) {
 * @param {object} [options]
 * @param {boolean} [options.closeNetwork=false] - Close active socket without firing onDisconnect
 * @param {boolean} [options.stopAudio=true] - Stop SoundManager and BGM
+* @param {boolean} [options.clearBackground=false] - Immediately dismiss any loading background
 */
-function cleanupMapSession({ closeNetwork = false, stopAudio = true } = {}) {
+function cleanupMapSession({ closeNetwork = false, stopAudio = true, clearBackground = false } = {}) {
 	if (_exitTimer !== null) {
 		Events.clearTimeout(_exitTimer);
 		_exitTimer = null;
 	}
 	Network.onDisconnect = null;
 	MapRenderer.cancelLoad();
+	if (clearBackground) Background.clear();
 	SessionStorage_default.Playing = false;
 	MapEngine.onReplayMapLoad = null;
 	if (typeof MapEngine.onReplayExit === "function") {
@@ -510197,7 +510245,8 @@ function onMapDisconnect() {
 	_exiting = true;
 	cleanupMapSession({
 		closeNetwork: false,
-		stopAudio: true
+		stopAudio: true,
+		clearBackground: true
 	});
 	UIManager.showErrorBox("Disconnected from Server.");
 }
@@ -510212,7 +510261,8 @@ function onExitSuccess() {
 	if (PacketVerManager_default.value >= 20170315 && SessionStorage_default.WebToken) ShortCut_default.saveToServer();
 	cleanupMapSession({
 		closeNetwork: true,
-		stopAudio: true
+		stopAudio: true,
+		clearBackground: true
 	});
 	__vitePreloadThunk(() => Promise.resolve().then(() => (init_GameEngine(), GameEngine_exports)).then((m) => () => m.default.reload()), void 0, import.meta.url);
 }
@@ -510554,6 +510604,7 @@ var init_MapEngine = __esmMin((() => {
 	init_KeyEventHandler();
 	init_UIManager();
 	init_UIVersionManager();
+	init_Background();
 	init_EffectManager();
 	init_Escape();
 	init_ChatBox();
@@ -510706,7 +510757,8 @@ var init_MapEngine = __esmMin((() => {
 				if (!success) {
 					cleanupMapSession({
 						closeNetwork: false,
-						stopAudio: true
+						stopAudio: true,
+						clearBackground: true
 					});
 					UIManager.showErrorBox(DB.getMessage(1));
 					return;
@@ -510926,7 +510978,8 @@ var init_MapEngine = __esmMin((() => {
 	MapEngine.cleanForReplayRestart = function cleanForReplayRestart() {
 		cleanupMapSession({
 			closeNetwork: true,
-			stopAudio: true
+			stopAudio: true,
+			clearBackground: true
 		});
 	};
 }));
@@ -521943,7 +521996,8 @@ function onServerClosed(pkt) {
 	Network.close();
 	MapEngine.cleanup({
 		closeNetwork: false,
-		stopAudio: false
+		stopAudio: false,
+		clearBackground: true
 	});
 	UIManager.showMessageBox(DB.getMessage(msg_id), "ok", () => {
 		Renderer.stop();
@@ -521983,6 +522037,7 @@ var init_LoginEngine = __esmMin((() => {
 	init_TOTP();
 	init_WinLoginOTP();
 	init_WinLogin();
+	init_StatusIcons();
 	init_StatusChange();
 	init_preload_helper();
 	/**
@@ -522017,6 +522072,7 @@ var init_LoginEngine = __esmMin((() => {
 			const q = new Queue();
 			Configs.setServer(server);
 			UIManager.removeComponents();
+			StatusIcons_default.clean();
 			clearPlayerStatuses();
 			SessionStorage_default.resetCharacter();
 			SessionStorage_default.LangType = "langtype" in server ? parseInt(server.langtype, 10) : 1;
@@ -523079,6 +523135,7 @@ var init_GameEngine = __esmMin((() => {
 	init_Thread();
 	init_Context();
 	init_LoginEngine();
+	init_StatusIcons();
 	init_SessionStorage();
 	init_NetworkManager();
 	init_Renderer();
@@ -523141,6 +523198,7 @@ var init_GameEngine = __esmMin((() => {
 			BGM.setAvailableExtensions(Configs.get("BGMFileExtension", ["mp3"]));
 			BGM.play("01.mp3");
 			UIManager.removeComponents();
+			StatusIcons_default.clean();
 			clearPlayerStatuses();
 			SessionStorage_default.resetCharacter();
 			Network.close();

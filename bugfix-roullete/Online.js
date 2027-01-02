@@ -231254,7 +231254,13 @@ var init_WorldMap = __esmMin((() => {
 			event.stopImmediatePropagation();
 			return true;
 		}
-		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && this._host.style.display !== "none") this.toggle();
+		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && this._host.style.display !== "none") {
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return;
+			this.toggle();
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			return false;
+		}
 	};
 	/**
 	* Process shortcut
@@ -263902,7 +263908,13 @@ var init_Enchant = __esmMin((() => {
 	_effectStyleNode = null;
 	Enchant.onKeyDown = function onKeyDown(event) {
 		if (Enchant.isEditableFocused()) return;
-		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && Enchant.ui.is(":visible")) onRequestClose();
+		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && Enchant.ui.is(":visible")) {
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return;
+			onRequestClose();
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			return false;
+		}
 	};
 	Enchant.init = function init() {
 		const root = _root$11();
@@ -469162,7 +469174,13 @@ var init_Vending = __esmMin((() => {
 			event.stopImmediatePropagation();
 			return true;
 		}
-		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && this._host.style.display !== "none") this.remove();
+		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && this._host.style.display !== "none") {
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return true;
+			this.remove();
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			return false;
+		}
 		return true;
 	};
 	Vending.setList = function setList(items) {

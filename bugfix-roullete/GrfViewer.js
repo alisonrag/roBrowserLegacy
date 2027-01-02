@@ -242380,6 +242380,7 @@ var init_Escape = __esmMin((() => {
 				event.preventDefault();
 				event.stopImmediatePropagation();
 			} else if (this._host.style.display === "none") {
+				if (this.manager?.hasHigherEscapeTarget?.(this)) return;
 				this._host.style.display = "";
 				this.focus();
 			} else {
@@ -524231,9 +524232,12 @@ var init_UIManager = __esmMin((() => {
 			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return true;
 			const escape = this.components.Escape;
 			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return true;
-			for (const modalName of ["NpcBox", "NpcMenu"]) {
-				const modal = this.components[modalName];
-				if (modal && modal.__active && modal._host && modal._host.style.display !== "none") return true;
+			const npcMenu = this.components.NpcMenu;
+			if (npcMenu && npcMenu.__active && npcMenu._host && npcMenu._host.style.display !== "none") return true;
+			const npcBox = this.components.NpcBox;
+			if (npcBox && npcBox.__active && npcBox._host && npcBox._host.style.display !== "none") {
+				const closeBtn = npcBox.getRoot()?.querySelector(".close");
+				if (closeBtn && getComputedStyle(closeBtn).display !== "none") return true;
 			}
 			const deepActive = KEYS.getDeepActiveElement();
 			if (deepActive && !component?._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return true;

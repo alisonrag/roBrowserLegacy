@@ -473470,7 +473470,9 @@ function openItemInfo(itemId) {
 * @param {number} y
 */
 function showTooltip$2(text, x, y) {
-	const tooltip = Roulette.getRoot().querySelector(".tooltip");
+	const root = Roulette.getRoot();
+	const tooltip = root && root.querySelector(".tooltip");
+	if (!tooltip) return;
 	tooltip.textContent = text;
 	tooltip.style.left = x + "px";
 	tooltip.style.top = Math.max(0, y) + "px";
@@ -473480,7 +473482,8 @@ function showTooltip$2(text, x, y) {
 * Hide the text box
 */
 function hideTooltip() {
-	const tooltip = Roulette.getRoot().querySelector(".tooltip");
+	const root = Roulette.getRoot();
+	const tooltip = root && root.querySelector(".tooltip");
 	if (tooltip) tooltip.style.display = "none";
 }
 /**
@@ -473804,6 +473807,10 @@ var init_Roulette$1 = __esmMin((() => {
 	*/
 	Roulette = new GUIComponent("Roulette", Roulette_default$1);
 	/**
+	* Use capture phase for keydown so Escape closes Roulette before EscapeWindow toggles
+	*/
+	Roulette.captureKeyEvents = true;
+	/**
 	* Render HTML
 	*/
 	Roulette.render = () => Roulette_default$2;
@@ -474005,7 +474012,8 @@ var init_Roulette$1 = __esmMin((() => {
 		hideTooltip();
 		if (this._host) this._host.style.display = "none";
 		const root = this.getRoot();
-		const board = root && root.querySelector(".board");
+		if (!root) return;
+		const board = root.querySelector(".board");
 		if (board) board.innerHTML = "";
 		refresh$4();
 	};
@@ -474022,6 +474030,11 @@ var init_Roulette$1 = __esmMin((() => {
 	*/
 	Roulette.onKeyDown = function onKeyDown(event) {
 		if ((event.key === "Escape" || event.which === KEYS.ESCAPE) && Roulette.isOpen()) {
+			const escape = this.manager?.components?.Escape;
+			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
+			const active = document.activeElement;
+			const deepActive = active?.shadowRoot?.activeElement || active;
+			if (deepActive && !this._host?.contains(active) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			onClickClose$1();

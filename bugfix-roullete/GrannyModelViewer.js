@@ -274270,7 +274270,7 @@ var init_ChatBox = __esmMin((() => {
 				}
 				break;
 			case KEYS.ENTER: {
-				if (activeElement && activeElement.tagName === "BUTTON" && !root.contains(activeElement)) return true;
+				if (activeElement && (activeElement.tagName === "BUTTON" || activeElement.tagName === "UI-BUTTON") && !root.contains(activeElement)) return true;
 				if (document.activeElement.className === "message input-chatbox" && document.activeElement !== messageBox) return true;
 				if (document.querySelector("#NpcMenu, #NpcBox")) return true;
 				if (activeElement === messageBox) {
@@ -473534,6 +473534,23 @@ function hideWindow() {
 	if (Roulette._host) Roulette._host.style.display = "none";
 }
 /**
+* Clear pending prize state and reset the board after a claim completes or is rejected.
+*
+* @param {number} [additionItemID=0]
+*/
+function clearPrizeState(additionItemID = 0) {
+	clearClaimTimer();
+	_claiming = false;
+	_state$1.additionItemID = additionItemID;
+	_state$1.hasPrize = false;
+	_state$1.hasKnownRow = false;
+	_state$1.losing = false;
+	_state$1.idx = 0;
+	_lastResult = null;
+	reset();
+	refresh$4();
+}
+/**
 * Stop the spin and clear the row (the manager's reset)
 */
 function reset() {
@@ -473763,11 +473780,17 @@ function refresh$4() {
 	fillCell(bonusSlot, bonus);
 	bonusSlot.classList.toggle("visible", !!bonus);
 	const btnStart = root.querySelector(".btn-start");
+	const startDisabled = !canStartNow();
 	btnStart.classList.toggle("visible", isStartVisible(_state$1));
-	btnStart.disabled = !canStartNow();
+	btnStart.disabled = startDisabled;
+	btnStart.setAttribute("aria-disabled", String(startDisabled));
+	btnStart.tabIndex = startDisabled ? -1 : 0;
 	const btnPrize = root.querySelector(".btn-prize");
+	const prizeDisabled = !canClaimNow();
 	btnPrize.classList.toggle("visible", isPrizeButtonVisible(_state$1));
-	btnPrize.disabled = !canClaimNow();
+	btnPrize.disabled = prizeDisabled;
+	btnPrize.setAttribute("aria-disabled", String(prizeDisabled));
+	btnPrize.tabIndex = prizeDisabled ? -1 : 0;
 	updateHighlight();
 	updateArrows();
 }
@@ -473897,6 +473920,7 @@ var init_Roulette$1 = __esmMin((() => {
 			if (!btn.hasAttribute("tabindex")) btn.setAttribute("tabindex", "0");
 			if (!btn.hasAttribute("role")) btn.setAttribute("role", "button");
 			btn.addEventListener("keydown", (event) => {
+				if (btn.disabled) return;
 				if (event.key === "Enter" || event.key === " ") {
 					event.preventDefault();
 					event.stopImmediatePropagation();
@@ -474156,25 +474180,16 @@ var init_Roulette$1 = __esmMin((() => {
 	* @param {object} pkt
 	*/
 	Roulette.onItemReceived = function onItemReceived(pkt) {
-		clearClaimTimer();
-		_claiming = false;
-		_state$1.additionItemID = pkt.additionItemID;
-		_state$1.hasPrize = false;
-		_state$1.hasKnownRow = false;
-		_state$1.losing = false;
-		_state$1.idx = 0;
-		_lastResult = null;
-		reset();
-		refresh$4();
+		clearPrizeState(pkt.additionItemID);
 	};
 	/**
-	* ZC_RECV_ROULETTE_ITEM, failure: reconcile pending prize state from the server
+	* ZC_RECV_ROULETTE_ITEM, failure: rAthena clears the pending prize on claim
+	* rejection (including overweight / overcount), so clear it locally too.
+	*
+	* @param {object} [pkt]
 	*/
-	Roulette.onItemReceiveFailed = function onItemReceiveFailed() {
-		clearClaimTimer();
-		_claiming = false;
-		refresh$4();
-		requestSyncState();
+	Roulette.onItemReceiveFailed = function onItemReceiveFailed(pkt) {
+		clearPrizeState(pkt ? pkt.additionItemID : 0);
 	};
 	/**
 	* ZC_ACK_CLOSE_ROULETTE, success
@@ -524227,8 +524242,13 @@ var init_UIManager = __esmMin((() => {
 		}
 		/**
 		* Whether a higher-priority Escape target (transient popup, skill targeting,
-		* visible Escape menu, focused editable field outside `component`, or a
-		* higher-stacked capture window) should handle Escape before `component`.
+		* visible Escape menu, NPC modal, focused editable field outside `component`,
+		* or a higher-stacked capture window) should handle Escape before `component`.
+		*
+		* When `component` is the Escape system menu (a bubble-phase fallback), only
+		* modal/NPC targets that have not yet run are checked; capture-phase windows
+		* and focused inputs with their own Escape handlers have already had a chance
+		* to consume the event.
 		*
 		* @param {GUIComponent} component
 		* @returns {boolean}
@@ -524246,6 +524266,7 @@ var init_UIManager = __esmMin((() => {
 				const closeBtn = npcBox.getRoot()?.querySelector(".close");
 				if (closeBtn && getComputedStyle(closeBtn).display !== "none") return true;
 			}
+			if (component === escape) return false;
 			const deepActive = KEYS.getDeepActiveElement();
 			if (deepActive && !component?._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return true;
 			const myZ = parseInt(component?._host?.style.zIndex || 0, 10);

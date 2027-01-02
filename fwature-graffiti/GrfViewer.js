@@ -497692,7 +497692,7 @@ function fitUtf8Bytes(str, maxBytes) {
 * @return {string}
 */
 function normalizeSingleLine(str) {
-	return String(str || "").replace(/\r\n|[\r\n]/g, " ");
+	return String(str || "").replace(/[\r\n]+$/, "").replace(/\r\n|[\r\n]/g, " ");
 }
 /**
 * Record the current accepted input value and selection range.

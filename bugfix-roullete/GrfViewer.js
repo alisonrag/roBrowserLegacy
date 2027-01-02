@@ -242377,6 +242377,13 @@ var init_Escape = __esmMin((() => {
 		if (event.which === KEYS.ESCAPE || event.key === "Escape") {
 			if (_savePointPrompt) closeSavePointPrompt();
 			else if (this._host.style.display === "none") {
+				const roulette = this.manager?.components?.Roulette;
+				if (roulette && typeof roulette.isOpen === "function" && roulette.isOpen()) {
+					roulette.close();
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					return;
+				}
 				this._host.style.display = "";
 				this.focus();
 			} else hideMenu();
@@ -473751,7 +473758,6 @@ var init_Roulette$1 = __esmMin((() => {
 	init_NetworkManager();
 	init_PacketStructure();
 	init_PacketVerManager();
-	init_KeyEventHandler();
 	init_RouletteLayout();
 	init_Roulette$3();
 	init_Roulette$2();
@@ -473763,10 +473769,6 @@ var init_Roulette$1 = __esmMin((() => {
 	* Create Component
 	*/
 	Roulette = new GUIComponent("Roulette", Roulette_default$1);
-	/**
-	* Use capture phase for keydown so Escape closes Roulette before EscapeWindow toggles
-	*/
-	Roulette.captureKeyEvents = true;
 	/**
 	* Render HTML
 	*/
@@ -473981,22 +473983,9 @@ var init_Roulette$1 = __esmMin((() => {
 		return !!(this._host && this.__active && this._host.style.display !== "none");
 	};
 	/**
-	* Handle Escape key to close the Roulette window when open
-	*
-	* @param {KeyboardEvent} event
+	* Close the Roulette window (when idle) and notify the server
 	*/
-	Roulette.onKeyDown = function onKeyDown(event) {
-		if ((event.key === "Escape" || event.which === KEYS.ESCAPE) && Roulette.isOpen()) {
-			const escape = this.manager?.components?.Escape;
-			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
-			const active = document.activeElement;
-			const deepActive = active?.shadowRoot?.activeElement || active;
-			if (deepActive && !this._host?.contains(active) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return;
-			event.preventDefault();
-			event.stopImmediatePropagation();
-			onClickClose$1();
-		}
-	};
+	Roulette.close = onClickClose$1;
 	/**
 	* ZC_ACK_OPEN_ROULETTE, success
 	*

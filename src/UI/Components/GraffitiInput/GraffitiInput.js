@@ -34,6 +34,21 @@ GraffitiInput.captureKeyEvents = true;
 /** @type {{skillId: number, level: number, x: number, y: number}|null} */
 let _target = null;
 
+/** Last accepted input value and selection, used to preserve unedited text on over-budget edits. */
+let _lastValue = '';
+let _lastSelStart = 0;
+let _lastSelEnd = 0;
+
+/**
+ * Compute UTF-8 byte length of a string.
+ *
+ * @param {string} str
+ * @return {number}
+ */
+function utf8ByteLength(str) {
+	return TextEncoding.encode(String(str || ''), 'utf-8').length;
+}
+
 /**
  * Trim a string by full Unicode code points so its UTF-8 encoding fits
  * within maxBytes.
@@ -47,7 +62,7 @@ function fitUtf8Bytes(str, maxBytes) {
 	let out = '';
 
 	for (const ch of String(str || '')) {
-		const len = TextEncoding.encode(ch, 'utf-8').length;
+		const len = utf8ByteLength(ch);
 		if (used + len > maxBytes) {
 			break;
 		}
@@ -59,17 +74,77 @@ function fitUtf8Bytes(str, maxBytes) {
 }
 
 /**
- * Enforce the active packet's UTF-8 byte budget on the input element.
+ * Record the current accepted input value and selection range.
  *
  * @param {HTMLInputElement} input
- * @return {boolean} true if the input value already fit without trimming
+ */
+function saveSnapshot(input) {
+	_lastValue = input.value;
+	_lastSelStart = input.selectionStart ?? _lastValue.length;
+	_lastSelEnd = input.selectionEnd ?? _lastValue.length;
+}
+
+/**
+ * Insert as many full UTF-8 code points from `inserted` as fit between `prefix`
+ * and `suffix` without erasing any unedited text.
+ *
+ * @param {HTMLInputElement} input
+ * @param {string} prefix
+ * @param {string} inserted
+ * @param {string} suffix
+ * @param {number} maxBytes
+ * @return {boolean} true if at least one character was inserted
+ */
+function applyLimitedInsert(input, prefix, inserted, suffix, maxBytes) {
+	const remaining = maxBytes - utf8ByteLength(prefix) - utf8ByteLength(suffix);
+	if (remaining <= 0) {
+		return false;
+	}
+	const clipped = fitUtf8Bytes(inserted, remaining);
+	if (!clipped.length) {
+		return false;
+	}
+	input.value = prefix + clipped + suffix;
+	const caret = prefix.length + clipped.length;
+	input.setSelectionRange(caret, caret);
+	saveSnapshot(input);
+	return true;
+}
+
+/**
+ * Enforce the active packet's UTF-8 byte budget on the input element without
+ * erasing unedited text outside the edited range.
+ *
+ * @param {HTMLInputElement} input
+ * @return {boolean} true if the input value already fit without adjustment
  */
 function enforceByteLimit(input) {
 	const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
-	if (TextEncoding.encode(input.value, 'utf-8').length <= maxBytes) {
+	if (utf8ByteLength(input.value) <= maxBytes) {
+		saveSnapshot(input);
 		return true;
 	}
-	input.value = fitUtf8Bytes(input.value, maxBytes);
+
+	const prefix = _lastValue.slice(0, _lastSelStart);
+	const suffix = _lastValue.slice(_lastSelEnd);
+	if (
+		input.value.startsWith(prefix) &&
+		input.value.endsWith(suffix) &&
+		input.value.length >= prefix.length + suffix.length
+	) {
+		const inserted = input.value.slice(prefix.length, input.value.length - suffix.length);
+		if (applyLimitedInsert(input, prefix, inserted, suffix, maxBytes)) {
+			return false;
+		}
+	}
+
+	if (utf8ByteLength(_lastValue) <= maxBytes) {
+		input.value = _lastValue;
+		input.setSelectionRange(_lastSelStart, _lastSelEnd);
+	} else {
+		input.value = fitUtf8Bytes(input.value, maxBytes);
+		saveSnapshot(input);
+	}
 	return false;
 }
 
@@ -118,13 +193,48 @@ GraffitiInput.init = function init() {
 
 	const input = root.querySelector('.input');
 	if (input) {
+		let composing = false;
+		const syncSelection = () => {
+			if (!composing && utf8ByteLength(input.value) <= PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes()) {
+				saveSnapshot(input);
+			}
+		};
+
 		input.addEventListener('mousedown', e => e.stopImmediatePropagation());
+		input.addEventListener('select', syncSelection);
+		input.addEventListener('keyup', syncSelection);
+		input.addEventListener('mouseup', syncSelection);
+		input.addEventListener('beforeinput', e => {
+			if (e.isComposing || composing || !e.inputType || !e.inputType.startsWith('insert')) {
+				return;
+			}
+			const inserted = e.data ?? e.dataTransfer?.getData('text/plain') ?? null;
+			if (inserted === null) {
+				return;
+			}
+			const start = input.selectionStart ?? input.value.length;
+			const end = input.selectionEnd ?? input.value.length;
+			const prefix = input.value.slice(0, start);
+			const suffix = input.value.slice(end);
+			const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
+			if (utf8ByteLength(prefix) + utf8ByteLength(inserted) + utf8ByteLength(suffix) > maxBytes) {
+				e.preventDefault();
+				applyLimitedInsert(input, prefix, inserted, suffix, maxBytes);
+			}
+		});
 		input.addEventListener('input', e => {
-			if (!e.isComposing) {
+			if (!e.isComposing && !composing) {
 				enforceByteLimit(input);
 			}
 		});
-		input.addEventListener('compositionend', () => enforceByteLimit(input));
+		input.addEventListener('compositionstart', () => {
+			composing = true;
+			saveSnapshot(input);
+		});
+		input.addEventListener('compositionend', () => {
+			composing = false;
+			enforceByteLimit(input);
+		});
 	}
 
 	const okBtn = root.querySelector('.btn.ok');
@@ -150,6 +260,7 @@ GraffitiInput.onAppend = function onAppend() {
 	if (input) {
 		input.maxLength = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
 		input.value = '';
+		saveSnapshot(input);
 		input.focus();
 	}
 };
@@ -159,6 +270,9 @@ GraffitiInput.onAppend = function onAppend() {
  */
 GraffitiInput.onRemove = function onRemove() {
 	_target = null;
+	_lastValue = '';
+	_lastSelStart = 0;
+	_lastSelEnd = 0;
 
 	const root = this.getRoot();
 	const input = root.querySelector('.input');

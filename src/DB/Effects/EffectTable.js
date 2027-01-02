@@ -21133,6 +21133,8 @@ const EffectTable = {
 		{
 			type: 'STR',
 			file: 'new_potent_venom/new_potent_venom',
+			texturePath: 'new_potent_venom/',
+			min: 'new_potent_venom/min_new_potent_venom',
 			wav: 'effect/shc_potent_venom'
 		}
 	],

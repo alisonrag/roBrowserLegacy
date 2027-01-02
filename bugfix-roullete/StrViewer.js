@@ -473159,32 +473159,29 @@ function nextArrowPosition(rowOffset, step) {
 	};
 }
 /**
-* Rows above the current step the next spin starts on (FUN_00b63d80).
-* Holding a prize moves up one row unless it was a blank or the last
-* row; otherwise the coin used decides: bronze row 0, silver row 2,
-* gold row 4.
+* Rows above the current step the next spin starts on.
+* On rAthena, spins always draw from stage 0 based on the coin spent:
+* bronze row 0, silver row 2, gold row 4.
 *
-* @param {object} state - { step, hasPrize, losing, gold, silver, bronze }
+* @param {object} state - { gold, silver, bronze }
 * @returns {number}
 */
 function nextRowOffset(state) {
-	if (state.hasPrize) return state.step + 1 < 7 && !state.losing ? 1 : 0;
 	if (state.bronze > 0) return 0;
 	if (state.silver >= 10) return 2;
 	if (state.gold >= 10) return 4;
 	return 0;
 }
 /**
-* Start is placed on the window when it is not spinning, the step is not
-* the last row, and there is either a prize to go on from or enough
-* coins (FUN_00b63c10).
+* Start is placed on the window when it is not spinning, no unclaimed prize
+* is waiting, the step is not the last row, and the player has enough coins.
 *
 * @param {object} state - { step, spinning, hasPrize, gold, silver, bronze }
 * @returns {boolean}
 */
 function isStartVisible(state) {
-	if (state.spinning || state.step === 6) return false;
-	return !!state.hasPrize || state.bronze > 0 || state.silver >= 10 || state.gold >= 10;
+	if (state.spinning || state.hasPrize || state.step === 6) return false;
+	return state.bronze > 0 || state.silver >= 10 || state.gold >= 10;
 }
 /**
 * GetWinPrize is placed on the window only while a prize is held.
@@ -473238,7 +473235,7 @@ function spinFrames(step, idx) {
 		});
 	}
 }
-var START_BUTTON, PRIZE_BUTTON, PRIZE_SLOT, BONUS_SLOT, SPIN_DELAY_GROWTH;
+var START_BUTTON, PRIZE_BUTTON, PRIZE_SLOT, BONUS_SLOT, SPIN_DELAY_GROWTH, SPIN_COOLDOWN_MS;
 var init_RouletteLayout = __esmMin((() => {
 	/** Bitmap buttons (FUN_00b63c10) */
 	START_BUTTON = {
@@ -473259,18 +473256,80 @@ var init_RouletteLayout = __esmMin((() => {
 		y: 135
 	};
 	SPIN_DELAY_GROWTH = 1.34;
+	/** Server cooldown (rAthena clif_parse_roulette_generate) between spins in ms */
+	SPIN_COOLDOWN_MS = 6e3;
 }));
 // src/UI/Components/Roulette/Roulette.html?raw
 var Roulette_default$2;
 var init_Roulette$3 = __esmMin((() => {
-	Roulette_default$2 = "<div id=\"Roulette\">\r\n	<div class=\"titlebar\">\r\n		<div class=\"corner left\"><ui-image src=\"basic_interface/titlebar_left.bmp\"></ui-image></div>\r\n		<div class=\"center\"><ui-image src=\"basic_interface/titlebar_mid.bmp\"></ui-image></div>\r\n		<div class=\"corner right\"><ui-image src=\"basic_interface/titlebar_right.bmp\"></ui-image></div>\r\n		<div class=\"base\"><ui-image src=\"basic_interface/sys_base_off.bmp\"></ui-image></div>\r\n		<ui-text class=\"title\" msg=\"2641\">Lucky Roulette</ui-text>\r\n		<ui-button\r\n			class=\"close\"\r\n			bg=\"basic_interface/sys_close_off.bmp\"\r\n			hover=\"basic_interface/sys_close_on.bmp\"\r\n			down=\"basic_interface/sys_close_on.bmp\"\r\n		></ui-button>\r\n	</div>\r\n\r\n	<div class=\"background\"><ui-image src=\"basic_interface/roullette/roulletteBG.bmp\"></ui-image></div>\r\n\r\n	<div class=\"board\"></div>\r\n	<div class=\"highlight\"></div>\r\n\r\n	<div class=\"item slot prize\">\r\n		<div class=\"icon\"></div>\r\n		<div class=\"count\"></div>\r\n	</div>\r\n	<div class=\"item slot bonus\">\r\n		<div class=\"icon\"></div>\r\n		<div class=\"count\"></div>\r\n	</div>\r\n\r\n	<div class=\"arrow current\"></div>\r\n	<div class=\"arrow next\"></div>\r\n	<div class=\"arrow next-row\"></div>\r\n\r\n	<div class=\"point gold\">0</div>\r\n	<div class=\"point silver\">0</div>\r\n	<div class=\"point bronze\">0</div>\r\n\r\n	<ui-button\r\n		class=\"btn-prize\"\r\n		bg=\"basic_interface/roullette/GetWinPrize_a.bmp\"\r\n		hover=\"basic_interface/roullette/GetWinPrize_a.bmp\"\r\n		down=\"basic_interface/roullette/GetWinPrize_b.bmp\"\r\n	></ui-button>\r\n	<ui-button\r\n		class=\"btn-start\"\r\n		bg=\"basic_interface/roullette/StartRoullette_a.bmp\"\r\n		hover=\"basic_interface/roullette/StartRoullette_a.bmp\"\r\n		down=\"basic_interface/roullette/StartRoullette_b.bmp\"\r\n	></ui-button>\r\n\r\n	<div class=\"tooltip\"></div>\r\n</div>\r\n";
+	Roulette_default$2 = "<div id=\"Roulette\">\r\n	<div class=\"titlebar\">\r\n		<div class=\"corner left\"><ui-image src=\"basic_interface/titlebar_left.bmp\"></ui-image></div>\r\n		<div class=\"center\"><ui-image src=\"basic_interface/titlebar_mid.bmp\"></ui-image></div>\r\n		<div class=\"corner right\"><ui-image src=\"basic_interface/titlebar_right.bmp\"></ui-image></div>\r\n		<div class=\"base\"><ui-image src=\"basic_interface/sys_base_off.bmp\"></ui-image></div>\r\n		<ui-text class=\"title\" msg=\"2641\">Lucky Roulette</ui-text>\r\n		<ui-button\r\n			class=\"close\"\r\n			role=\"button\"\r\n			tabindex=\"0\"\r\n			aria-label=\"Close\"\r\n			bg=\"basic_interface/sys_close_off.bmp\"\r\n			hover=\"basic_interface/sys_close_on.bmp\"\r\n			down=\"basic_interface/sys_close_on.bmp\"\r\n		></ui-button>\r\n	</div>\r\n\r\n	<div class=\"background\"><ui-image src=\"basic_interface/roullette/roulletteBG.bmp\"></ui-image></div>\r\n\r\n	<div class=\"board\"></div>\r\n	<div class=\"highlight\"></div>\r\n\r\n	<div class=\"item slot prize\">\r\n		<div class=\"icon\"></div>\r\n		<div class=\"count\"></div>\r\n	</div>\r\n	<div class=\"item slot bonus\">\r\n		<div class=\"icon\"></div>\r\n		<div class=\"count\"></div>\r\n	</div>\r\n\r\n	<div class=\"arrow current\"></div>\r\n	<div class=\"arrow next\"></div>\r\n	<div class=\"arrow next-row\"></div>\r\n\r\n	<div class=\"point gold\">0</div>\r\n	<div class=\"point silver\">0</div>\r\n	<div class=\"point bronze\">0</div>\r\n\r\n	<ui-button\r\n		class=\"btn-prize\"\r\n		role=\"button\"\r\n		tabindex=\"0\"\r\n		aria-label=\"Get Win Prize\"\r\n		bg=\"basic_interface/roullette/GetWinPrize_a.bmp\"\r\n		hover=\"basic_interface/roullette/GetWinPrize_a.bmp\"\r\n		down=\"basic_interface/roullette/GetWinPrize_b.bmp\"\r\n	></ui-button>\r\n	<ui-button\r\n		class=\"btn-start\"\r\n		role=\"button\"\r\n		tabindex=\"0\"\r\n		aria-label=\"Start\"\r\n		bg=\"basic_interface/roullette/StartRoullette_a.bmp\"\r\n		hover=\"basic_interface/roullette/StartRoullette_a.bmp\"\r\n		down=\"basic_interface/roullette/StartRoullette_b.bmp\"\r\n	></ui-button>\r\n\r\n	<div class=\"tooltip\"></div>\r\n</div>\r\n";
 }));
 // src/UI/Components/Roulette/Roulette.css?raw
 var Roulette_default$1;
 var init_Roulette$2 = __esmMin((() => {
-	Roulette_default$1 = ":host {\r\n	width: 640px;\r\n	height: 497px;\r\n}\r\n\r\n#Roulette {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 497px;\r\n	font-size: 12px;\r\n	color: #000;\r\n}\r\n\r\n/* Title bar: titlebar_left/mid/right, sys_base at (3,3), title at (18,3) */\r\n#Roulette .titlebar {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 17px;\r\n}\r\n\r\n#Roulette .titlebar .corner,\r\n#Roulette .titlebar .center {\r\n	position: absolute;\r\n	top: 0;\r\n	height: 17px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .titlebar .corner {\r\n	width: 12px;\r\n}\r\n\r\n#Roulette .titlebar .corner.left {\r\n	left: 0;\r\n}\r\n\r\n#Roulette .titlebar .corner.right {\r\n	right: 0;\r\n}\r\n\r\n#Roulette .titlebar .center {\r\n	left: 12px;\r\n	right: 12px;\r\n	background-repeat: repeat-x;\r\n}\r\n\r\n#Roulette .titlebar .base {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 3px;\r\n	width: 11px;\r\n	height: 11px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .titlebar .title {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 18px;\r\n	height: 12px;\r\n	line-height: 12px;\r\n	font-size: 12px;\r\n	white-space: nowrap;\r\n	text-shadow: 1px 1px #fff;\r\n}\r\n\r\n#Roulette .titlebar .close {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 626px;\r\n	width: 11px;\r\n	height: 11px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* roulletteBG.bmp drawn at (0,17) */\r\n#Roulette .background {\r\n	position: absolute;\r\n	top: 17px;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 480px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* Items, positioned from RouletteLayout.cellPosition() */\r\n#Roulette .item {\r\n	position: absolute;\r\n	width: 24px;\r\n	height: 24px;\r\n}\r\n\r\n#Roulette .item .icon {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 24px;\r\n	height: 24px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* Rows the spin is not on: drawn grey, roughly max(average, 120) */\r\n#Roulette .item.grey .icon {\r\n	filter: grayscale(1) contrast(0.36) brightness(1.47);\r\n}\r\n\r\n#Roulette .item .count {\r\n	position: absolute;\r\n	top: 15px;\r\n	left: 14px;\r\n	font-size: 11px;\r\n	line-height: 11px;\r\n	white-space: nowrap;\r\n	color: #000;\r\n	text-shadow:\r\n		1px 0 #fff,\r\n		-1px 0 #fff,\r\n		0 1px #fff,\r\n		0 -1px #fff;\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .item .count.wide {\r\n	left: 0;\r\n}\r\n\r\n#Roulette .slot {\r\n	display: none;\r\n}\r\n\r\n#Roulette .slot.visible {\r\n	display: block;\r\n}\r\n\r\n#Roulette .slot.prize {\r\n	left: 189px;\r\n	top: 145px;\r\n}\r\n\r\n#Roulette .slot.bonus {\r\n	left: 60px;\r\n	top: 135px;\r\n}\r\n\r\n/* The box the spin moves: 36x36, white at alpha 0x44 */\r\n#Roulette .highlight {\r\n	position: absolute;\r\n	display: none;\r\n	width: 36px;\r\n	height: 36px;\r\n	background: rgba(255, 255, 255, 0.267);\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .arrow {\r\n	position: absolute;\r\n	display: none;\r\n	background-repeat: no-repeat;\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .point {\r\n	position: absolute;\r\n	left: 575px;\r\n	width: 25px;\r\n	height: 12px;\r\n	line-height: 12px;\r\n	white-space: nowrap;\r\n}\r\n\r\n#Roulette .point.gold {\r\n	top: 134px;\r\n}\r\n\r\n#Roulette .point.silver {\r\n	top: 218px;\r\n}\r\n\r\n#Roulette .point.bronze {\r\n	top: 302px;\r\n}\r\n\r\n#Roulette .btn-start,\r\n#Roulette .btn-prize {\r\n	position: absolute;\r\n	display: none;\r\n	top: 398px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .btn-start {\r\n	left: 339px;\r\n}\r\n\r\n#Roulette .btn-prize {\r\n	left: 203px;\r\n}\r\n\r\n#Roulette .btn-start.visible,\r\n#Roulette .btn-prize.visible {\r\n	display: block;\r\n}\r\n\r\n#Roulette .tooltip {\r\n	position: absolute;\r\n	display: none;\r\n	z-index: 10;\r\n	white-space: nowrap;\r\n	height: 15px;\r\n	line-height: 15px;\r\n	padding: 0 4px;\r\n	border-radius: 3px;\r\n	background: rgba(0, 0, 0, 0.7);\r\n	color: #fff;\r\n	pointer-events: none;\r\n}\r\n";
+	Roulette_default$1 = ":host {\r\n	width: 640px;\r\n	height: 497px;\r\n}\r\n\r\n#Roulette {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 497px;\r\n	font-size: 12px;\r\n	color: #000;\r\n}\r\n\r\n/* Title bar: titlebar_left/mid/right, sys_base at (3,3), title at (18,3) */\r\n#Roulette .titlebar {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 17px;\r\n}\r\n\r\n#Roulette .titlebar .corner,\r\n#Roulette .titlebar .center {\r\n	position: absolute;\r\n	top: 0;\r\n	height: 17px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .titlebar .corner {\r\n	width: 12px;\r\n}\r\n\r\n#Roulette .titlebar .corner.left {\r\n	left: 0;\r\n}\r\n\r\n#Roulette .titlebar .corner.right {\r\n	right: 0;\r\n}\r\n\r\n#Roulette .titlebar .center {\r\n	left: 12px;\r\n	right: 12px;\r\n	background-repeat: repeat-x;\r\n}\r\n\r\n#Roulette .titlebar .base {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 3px;\r\n	width: 11px;\r\n	height: 11px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .titlebar .title {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 18px;\r\n	height: 12px;\r\n	line-height: 12px;\r\n	font-size: 12px;\r\n	white-space: nowrap;\r\n	text-shadow: 1px 1px #fff;\r\n}\r\n\r\n#Roulette .titlebar .close {\r\n	position: absolute;\r\n	top: 3px;\r\n	left: 626px;\r\n	width: 11px;\r\n	height: 11px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* roulletteBG.bmp drawn at (0,17) */\r\n#Roulette .background {\r\n	position: absolute;\r\n	top: 17px;\r\n	left: 0;\r\n	width: 640px;\r\n	height: 480px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* Items, positioned from RouletteLayout.cellPosition() */\r\n#Roulette .item {\r\n	position: absolute;\r\n	width: 24px;\r\n	height: 24px;\r\n}\r\n\r\n#Roulette .item .icon {\r\n	position: absolute;\r\n	top: 0;\r\n	left: 0;\r\n	width: 24px;\r\n	height: 24px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n/* Rows the spin is not on: drawn grey, roughly max(average, 120) */\r\n#Roulette .item.grey .icon {\r\n	filter: grayscale(1) contrast(0.36) brightness(1.47);\r\n}\r\n\r\n#Roulette .item .count {\r\n	position: absolute;\r\n	top: 15px;\r\n	left: 14px;\r\n	font-size: 11px;\r\n	line-height: 11px;\r\n	white-space: nowrap;\r\n	color: #000;\r\n	text-shadow:\r\n		1px 0 #fff,\r\n		-1px 0 #fff,\r\n		0 1px #fff,\r\n		0 -1px #fff;\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .item .count.wide {\r\n	left: 0;\r\n}\r\n\r\n#Roulette .slot {\r\n	display: none;\r\n}\r\n\r\n#Roulette .slot.visible {\r\n	display: block;\r\n}\r\n\r\n#Roulette .slot.prize {\r\n	left: 189px;\r\n	top: 145px;\r\n}\r\n\r\n#Roulette .slot.bonus {\r\n	left: 60px;\r\n	top: 135px;\r\n}\r\n\r\n/* The box the spin moves: 36x36, white at alpha 0x44 */\r\n#Roulette .highlight {\r\n	position: absolute;\r\n	display: none;\r\n	width: 36px;\r\n	height: 36px;\r\n	background: rgba(255, 255, 255, 0.267);\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .arrow {\r\n	position: absolute;\r\n	display: none;\r\n	background-repeat: no-repeat;\r\n	pointer-events: none;\r\n}\r\n\r\n#Roulette .point {\r\n	position: absolute;\r\n	left: 575px;\r\n	width: 25px;\r\n	height: 12px;\r\n	line-height: 12px;\r\n	white-space: nowrap;\r\n}\r\n\r\n#Roulette .point.gold {\r\n	top: 134px;\r\n}\r\n\r\n#Roulette .point.silver {\r\n	top: 218px;\r\n}\r\n\r\n#Roulette .point.bronze {\r\n	top: 302px;\r\n}\r\n\r\n#Roulette .btn-start,\r\n#Roulette .btn-prize {\r\n	position: absolute;\r\n	display: none;\r\n	top: 398px;\r\n	background-repeat: no-repeat;\r\n}\r\n\r\n#Roulette .btn-start {\r\n	left: 339px;\r\n}\r\n\r\n#Roulette .btn-prize {\r\n	left: 203px;\r\n}\r\n\r\n#Roulette .btn-start.visible,\r\n#Roulette .btn-prize.visible {\r\n	display: block;\r\n}\r\n\r\n#Roulette ui-button:focus-visible {\r\n	outline: 1px solid #ffd84d;\r\n	outline-offset: 1px;\r\n}\r\n\r\n#Roulette .tooltip {\r\n	position: absolute;\r\n	display: none;\r\n	z-index: 10;\r\n	white-space: nowrap;\r\n	height: 15px;\r\n	line-height: 15px;\r\n	padding: 0 4px;\r\n	border-radius: 3px;\r\n	background: rgba(0, 0, 0, 0.7);\r\n	color: #fff;\r\n	pointer-events: none;\r\n}\r\n";
 }));
 // src/UI/Components/Roulette/Roulette.js
+/**
+* @returns {string} unique key for the active server/account/character session
+*/
+function getSessionKey() {
+	return `${SessionStorage_default.ServerName || ""}:${SessionStorage_default.AID || 0}:${SessionStorage_default.GID || 0}`;
+}
+/**
+* Clear pending Start reply timer
+*/
+function clearPendingStartTimer() {
+	if (_pendingStartTimer) {
+		clearTimeout(_pendingStartTimer);
+		_pendingStartTimer = null;
+	}
+}
+/**
+* Clear spin cooldown timer
+*/
+function clearCooldownTimer() {
+	if (_cooldownTimer) {
+		clearTimeout(_cooldownTimer);
+		_cooldownTimer = null;
+	}
+}
+/**
+* Clear pending claim reply timer
+*/
+function clearClaimTimer() {
+	if (_pendingClaimTimer) {
+		clearTimeout(_pendingClaimTimer);
+		_pendingClaimTimer = null;
+	}
+}
+/**
+* Clear pending sync timer
+*/
+function clearSyncTimer() {
+	if (_syncTimer) {
+		clearTimeout(_syncTimer);
+		_syncTimer = null;
+	}
+}
+/**
+* @returns {boolean} whether Start can send a spin request right now
+*/
+function canStartNow() {
+	return _state$1.canStart && !_state$1.spinning && !_state$1.hasPrize && !_pendingStartTimer && Date.now() >= _cooldownEnd;
+}
+/**
+* Query the server for the authoritative pending roulette state
+*/
+function requestSyncState() {
+	_syncPendingState = true;
+	clearSyncTimer();
+	_syncTimer = setTimeout(() => {
+		_syncTimer = null;
+		_syncPendingState = false;
+	}, REPLY_TIMEOUT_MS);
+	Network.sendPacket(new PACKET.CZ.REQ_OPEN_ROULETTE());
+}
 /**
 * Load a bitmap and give the element its size, like UIBitmapButton does.
 *
@@ -473366,6 +473425,8 @@ function hideTooltip() {
 */
 function onClickIcon() {
 	if (Roulette.isOpen()) return;
+	clearSyncTimer();
+	_syncPendingState = false;
 	Network.sendPacket(new PACKET.CZ.REQ_OPEN_ROULETTE());
 }
 /**
@@ -473401,7 +473462,7 @@ function addRouletteIcon() {
 */
 function showWindow() {
 	if (!Roulette.__active) Roulette.append();
-	_state$1.canStart = true;
+	_state$1.canStart = !_state$1.spinning && !_pendingStartTimer && Date.now() >= _cooldownEnd;
 	_startHover = false;
 	Roulette._host.style.display = "";
 	refresh$4();
@@ -473420,6 +473481,7 @@ function hideWindow() {
 */
 function reset() {
 	stopSpin();
+	clearPendingStartTimer();
 	_state$1.step = 0;
 	_highlightCol = null;
 }
@@ -473435,11 +473497,19 @@ function onClickClose$1() {
 	Network.sendPacket(new PACKET.CZ.REQ_CLOSE_ROULETTE());
 }
 /**
-* Start: CZ_REQ_GENERATE_ROULETTE, once until the server answers
+* Start: CZ_REQ_GENERATE_ROULETTE, once until the server answers and cooldown elapses
 */
 function onClickStart() {
-	if (!_state$1.canStart || _state$1.spinning) return;
+	if (!canStartNow()) return;
 	_state$1.canStart = false;
+	clearPendingStartTimer();
+	_pendingStartTimer = setTimeout(() => {
+		_pendingStartTimer = null;
+		if (!_state$1.spinning && Date.now() >= _cooldownEnd) {
+			_state$1.canStart = true;
+			refresh$4();
+		}
+	}, REPLY_TIMEOUT_MS);
 	Network.sendPacket(new PACKET.CZ.REQ_GENERATE_ROULETTE());
 	updateArrows();
 }
@@ -473447,7 +473517,13 @@ function onClickStart() {
 * GetWinPrize: CZ_RECV_ROULETTE_ITEM while a prize is held
 */
 function onClickPrize() {
-	if (!_state$1.hasPrize) return;
+	if (!_state$1.hasPrize || _claiming) return;
+	_claiming = true;
+	clearClaimTimer();
+	_pendingClaimTimer = setTimeout(() => {
+		_pendingClaimTimer = null;
+		_claiming = false;
+	}, REPLY_TIMEOUT_MS);
 	const pkt = new PACKET.CZ.RECV_ROULETTE_ITEM();
 	pkt.condition = 0;
 	Network.sendPacket(pkt);
@@ -473458,12 +473534,21 @@ function onClickPrize() {
 */
 function startSpin() {
 	stopSpin();
+	clearCooldownTimer();
 	_state$1.spinning = true;
 	_state$1.canStart = false;
 	_startHover = false;
 	hideTooltip();
 	const frames = spinFrames(_state$1.step, _state$1.idx);
 	const startTime = Date.now();
+	_cooldownEnd = startTime + SPIN_COOLDOWN_MS;
+	_cooldownTimer = setTimeout(() => {
+		_cooldownTimer = null;
+		if (!_state$1.spinning && !_pendingStartTimer) {
+			_state$1.canStart = true;
+			refresh$4();
+		}
+	}, SPIN_COOLDOWN_MS);
 	let index = 0;
 	const tick = () => {
 		_spinTimer = null;
@@ -473487,7 +473572,8 @@ function startSpin() {
 function endSpin() {
 	_state$1.spinning = false;
 	_state$1.hasPrize = true;
-	_state$1.canStart = true;
+	_state$1.hasKnownRow = true;
+	_state$1.canStart = !_pendingStartTimer && Date.now() >= _cooldownEnd;
 	_highlightCol = _state$1.idx;
 	refresh$4();
 }
@@ -473505,7 +473591,7 @@ function stopSpin() {
 * @returns {object|null} the item in the current row at the prize column
 */
 function getPrizeItem() {
-	if (!_state$1.hasPrize) return null;
+	if (!_state$1.hasPrize || !_state$1.hasKnownRow) return null;
 	return _state$1.items.find((item) => item.row === _state$1.step && item.position === _state$1.idx) || null;
 }
 /**
@@ -473568,7 +473654,7 @@ function renderBoard() {
 function updateHighlight() {
 	const highlight = Roulette.getRoot().querySelector(".highlight");
 	if (!highlight) return;
-	if (_highlightCol === null) {
+	if (_highlightCol === null || _state$1.step < 0 || _state$1.step >= 7) {
 		highlight.style.display = "none";
 		return;
 	}
@@ -473594,10 +473680,10 @@ function updateArrows() {
 			element.style.top = pos.y + "px";
 		}
 	};
-	place(current, currentArrowPosition(_state$1.step), _state$1.spinning || _state$1.hasPrize && !_state$1.losing);
-	const hovering = _startHover && _state$1.canStart;
-	place(next, nextArrowPosition(nextRowOffset(_state$1), _state$1.step), hovering && !_state$1.spinning);
-	place(nextRow, nextArrowPosition(1, _state$1.step), hovering && _state$1.hasPrize && !_state$1.losing);
+	place(current, currentArrowPosition(_state$1.step), _state$1.spinning || _state$1.hasPrize && _state$1.hasKnownRow && !_state$1.losing);
+	const hovering = _startHover && canStartNow();
+	place(next, nextArrowPosition(nextRowOffset(_state$1), _state$1.step), hovering);
+	place(nextRow, nextArrowPosition(1, _state$1.step), false);
 }
 /**
 * Redraw everything from the state
@@ -473608,7 +473694,7 @@ function refresh$4() {
 	root.querySelector(".point.gold").textContent = String(_state$1.gold);
 	root.querySelector(".point.silver").textContent = String(_state$1.silver);
 	root.querySelector(".point.bronze").textContent = String(_state$1.bronze);
-	const live = _state$1.hasPrize || _state$1.spinning;
+	const live = _state$1.hasPrize && _state$1.hasKnownRow || _state$1.spinning;
 	root.querySelectorAll(".board .cell").forEach((cell) => {
 		cell.classList.toggle("grey", !(live && Number(cell.dataset.row) === _state$1.step));
 	});
@@ -473625,12 +473711,13 @@ function refresh$4() {
 	updateHighlight();
 	updateArrows();
 }
-var Roulette, _preferences$13, _state$1, _openWhenListed, _spinTimer, _highlightCol, _startHover, _wasOpen, _iconBtn, Roulette_default;
+var REPLY_TIMEOUT_MS, Roulette, _preferences$13, _state$1, _lastResult, _openWhenListed, _syncPendingState, _spinTimer, _cooldownTimer, _cooldownEnd, _pendingStartTimer, _pendingClaimTimer, _syncTimer, _claiming, _highlightCol, _startHover, _wasOpen, _iconBtn, Roulette_default;
 var init_Roulette$1 = __esmMin((() => {
 	init_DBManager();
 	init_Client();
 	init_Preferences$1();
 	init_Renderer();
+	init_SessionStorage();
 	init_UIManager();
 	init_GUIComponent();
 	init_Elements();
@@ -473639,9 +473726,14 @@ var init_Roulette$1 = __esmMin((() => {
 	init_NetworkManager();
 	init_PacketStructure();
 	init_PacketVerManager();
+	init_KeyEventHandler();
 	init_RouletteLayout();
 	init_Roulette$3();
 	init_Roulette$2();
+	/**
+	* Fallback timeout (ms) to recover pending button gates if the server drops a request
+	*/
+	REPLY_TIMEOUT_MS = 3e3;
 	/**
 	* Create Component
 	*/
@@ -473665,6 +473757,7 @@ var init_Roulette$1 = __esmMin((() => {
 		step: 0,
 		idx: 0,
 		hasPrize: false,
+		hasKnownRow: false,
 		losing: false,
 		spinning: false,
 		canStart: true,
@@ -473672,16 +473765,49 @@ var init_Roulette$1 = __esmMin((() => {
 		silver: 0,
 		bronze: 0,
 		additionItemID: 0,
+		boardSession: null,
 		items: []
 	};
+	/**
+	* @var {object|null} Last confirmed draw in this session, used when reopen returns a signed step sentinel
+	*/
+	_lastResult = null;
 	/**
 	* @var {boolean} Open the window once the item list arrives
 	*/
 	_openWhenListed = false;
 	/**
+	* @var {boolean} Waiting for ZC_ACK_OPEN_ROULETTE only to reconcile state
+	*/
+	_syncPendingState = false;
+	/**
 	* @var {number|null} pending spin step
 	*/
 	_spinTimer = null;
+	/**
+	* @var {number|null} server spin cooldown timer
+	*/
+	_cooldownTimer = null;
+	/**
+	* @var {number} timestamp when the server spin cooldown finishes
+	*/
+	_cooldownEnd = 0;
+	/**
+	* @var {number|null} recovery timer when CZ_REQ_GENERATE_ROULETTE receives no reply
+	*/
+	_pendingStartTimer = null;
+	/**
+	* @var {number|null} recovery timer when CZ_RECV_ROULETTE_ITEM receives no reply
+	*/
+	_pendingClaimTimer = null;
+	/**
+	* @var {number|null} recovery timer when state-sync CZ_REQ_OPEN_ROULETTE receives no reply
+	*/
+	_syncTimer = null;
+	/**
+	* @var {boolean} claim request is currently in flight
+	*/
+	_claiming = false;
 	/**
 	* @var {number|null} highlighted column of the current row, null for none
 	*/
@@ -473702,6 +473828,17 @@ var init_Roulette$1 = __esmMin((() => {
 		root.querySelector(".titlebar .close").addEventListener("click", onClickClose$1);
 		root.querySelector(".btn-start").addEventListener("click", onClickStart);
 		root.querySelector(".btn-prize").addEventListener("click", onClickPrize);
+		root.querySelectorAll("ui-button").forEach((btn) => {
+			if (!btn.hasAttribute("tabindex")) btn.setAttribute("tabindex", "0");
+			if (!btn.hasAttribute("role")) btn.setAttribute("role", "button");
+			btn.addEventListener("keydown", (event) => {
+				if (event.key === "Enter" || event.key === " ") {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					btn.click();
+				}
+			});
+		});
 		const start = root.querySelector(".btn-start");
 		start.addEventListener("mouseenter", () => {
 			_startHover = true;
@@ -473754,7 +473891,8 @@ var init_Roulette$1 = __esmMin((() => {
 		if (_state$1.spinning) {
 			stopSpin();
 			_state$1.hasPrize = true;
-			_state$1.canStart = true;
+			_state$1.hasKnownRow = true;
+			_state$1.canStart = Date.now() >= _cooldownEnd;
 			_highlightCol = _state$1.idx;
 		}
 		if (_iconBtn) {
@@ -473768,10 +473906,61 @@ var init_Roulette$1 = __esmMin((() => {
 		_preferences$13.save();
 	};
 	/**
+	* Clean session-scoped roulette state on character switch / disconnect / logout.
+	* Same-session map changes call onRemove/onAppend without calling clean().
+	*/
+	Roulette.clean = function clean() {
+		stopSpin();
+		clearPendingStartTimer();
+		clearCooldownTimer();
+		clearClaimTimer();
+		clearSyncTimer();
+		_cooldownEnd = 0;
+		_openWhenListed = false;
+		_syncPendingState = false;
+		_wasOpen = false;
+		_claiming = false;
+		_startHover = false;
+		_lastResult = null;
+		_highlightCol = null;
+		_state$1.serial = 0;
+		_state$1.step = 0;
+		_state$1.idx = 0;
+		_state$1.hasPrize = false;
+		_state$1.hasKnownRow = false;
+		_state$1.losing = false;
+		_state$1.spinning = false;
+		_state$1.canStart = true;
+		_state$1.gold = 0;
+		_state$1.silver = 0;
+		_state$1.bronze = 0;
+		_state$1.additionItemID = 0;
+		_state$1.boardSession = null;
+		_state$1.items = [];
+		hideTooltip();
+		if (this._host) this._host.style.display = "none";
+		const root = this.getRoot();
+		const board = root && root.querySelector(".board");
+		if (board) board.innerHTML = "";
+		refresh$4();
+	};
+	/**
 	* @returns {boolean} the window is shown
 	*/
 	Roulette.isOpen = function isOpen() {
 		return !!(this._host && this.__active && this._host.style.display !== "none");
+	};
+	/**
+	* Handle Escape key to close the Roulette window when open
+	*
+	* @param {KeyboardEvent} event
+	*/
+	Roulette.onKeyDown = function onKeyDown(event) {
+		if ((event.key === "Escape" || event.which === KEYS.ESCAPE) && Roulette.isOpen()) {
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			onClickClose$1();
+		}
 	};
 	/**
 	* ZC_ACK_OPEN_ROULETTE, success
@@ -473779,22 +473968,66 @@ var init_Roulette$1 = __esmMin((() => {
 	* @param {object} pkt
 	*/
 	Roulette.onOpen = function onOpen(pkt) {
+		clearSyncTimer();
+		const wasSyncing = _syncPendingState;
+		_syncPendingState = false;
+		const sessionKey = getSessionKey();
+		if (_state$1.boardSession !== sessionKey || _state$1.serial !== pkt.serial) {
+			_state$1.items = [];
+			_lastResult = null;
+		}
 		_state$1.serial = pkt.serial;
-		_state$1.step = pkt.step;
 		_state$1.additionItemID = pkt.additionItemID;
 		_state$1.gold = pkt.goldPoint;
 		_state$1.silver = pkt.silverPoint;
 		_state$1.bronze = pkt.bronzePoint;
-		_state$1.hasPrize = pkt.idx !== 255;
-		_state$1.losing = false;
-		_state$1.idx = _state$1.hasPrize ? pkt.idx : 0;
-		_highlightCol = _state$1.hasPrize ? _state$1.idx : null;
+		const hasPrize = pkt.idx !== 255;
+		_state$1.hasPrize = hasPrize;
+		if (!hasPrize) {
+			_state$1.step = pkt.step < 7 ? pkt.step : 0;
+			_state$1.idx = 0;
+			_state$1.losing = false;
+			_state$1.hasKnownRow = false;
+			_lastResult = null;
+			_highlightCol = null;
+		} else if (pkt.step < 7) {
+			const sameDraw = _lastResult && _lastResult.serial === pkt.serial && _lastResult.step === pkt.step && _lastResult.idx === pkt.idx;
+			_state$1.step = pkt.step;
+			_state$1.idx = pkt.idx;
+			_state$1.losing = sameDraw ? _lastResult.losing : false;
+			_state$1.hasKnownRow = true;
+			_highlightCol = pkt.idx;
+		} else if (_lastResult && _lastResult.serial === pkt.serial && _lastResult.idx === pkt.idx) {
+			_state$1.step = _lastResult.step;
+			_state$1.idx = _lastResult.idx;
+			_state$1.losing = _lastResult.losing;
+			_state$1.hasKnownRow = true;
+			_highlightCol = _lastResult.idx;
+		} else {
+			_state$1.step = 0;
+			_state$1.idx = pkt.idx;
+			_state$1.losing = true;
+			_state$1.hasKnownRow = false;
+			_highlightCol = null;
+		}
 		if (!_state$1.items.length) {
-			_openWhenListed = true;
+			if (!wasSyncing) _openWhenListed = true;
 			Network.sendPacket(new PACKET.CZ.REQ_ROULETTE_INFO());
 			return;
 		}
+		if (wasSyncing) {
+			if (Roulette.isOpen()) refresh$4();
+			return;
+		}
 		showWindow();
+	};
+	/**
+	* ZC_ACK_OPEN_ROULETTE, failure
+	*/
+	Roulette.onOpenFailed = function onOpenFailed() {
+		clearSyncTimer();
+		_syncPendingState = false;
+		_openWhenListed = false;
 	};
 	/**
 	* ZC_ACK_ROULETTE_INFO: the board
@@ -473802,6 +474035,7 @@ var init_Roulette$1 = __esmMin((() => {
 	* @param {object} pkt
 	*/
 	Roulette.onRouletteInfo = function onRouletteInfo(pkt) {
+		_state$1.boardSession = getSessionKey();
 		_state$1.serial = pkt.serial;
 		_state$1.items = pkt.items.filter((item) => item.row < 7 && item.position < rowLength(item.row));
 		renderBoard();
@@ -473817,21 +474051,32 @@ var init_Roulette$1 = __esmMin((() => {
 	* @param {boolean} losing - the prize is a blank
 	*/
 	Roulette.onGenerate = function onGenerate(pkt, losing) {
-		_state$1.step = pkt.step;
+		clearPendingStartTimer();
+		const validStep = pkt.step < 7 ? pkt.step : 0;
+		_state$1.step = validStep;
 		_state$1.idx = pkt.idx;
 		_state$1.additionItemID = pkt.additionItemID;
 		_state$1.gold = pkt.remainGold;
 		_state$1.silver = pkt.remainSilver;
 		_state$1.bronze = pkt.remainBronze;
 		_state$1.hasPrize = false;
+		_state$1.hasKnownRow = true;
 		_state$1.losing = losing;
+		_lastResult = {
+			serial: _state$1.serial,
+			step: validStep,
+			idx: pkt.idx,
+			losing
+		};
 		startSpin();
 	};
 	/**
 	* ZC_ACK_GENERATE_ROULETTE, failure: Start can be pressed again
 	*/
 	Roulette.onGenerateFailed = function onGenerateFailed() {
-		_state$1.canStart = true;
+		clearPendingStartTimer();
+		if (_state$1.hasPrize) requestSyncState();
+		_state$1.canStart = Date.now() >= _cooldownEnd;
 		refresh$4();
 	};
 	/**
@@ -473840,12 +474085,24 @@ var init_Roulette$1 = __esmMin((() => {
 	* @param {object} pkt
 	*/
 	Roulette.onItemReceived = function onItemReceived(pkt) {
+		clearClaimTimer();
+		_claiming = false;
 		_state$1.additionItemID = pkt.additionItemID;
 		_state$1.hasPrize = false;
+		_state$1.hasKnownRow = false;
 		_state$1.losing = false;
 		_state$1.idx = 0;
+		_lastResult = null;
 		reset();
 		refresh$4();
+	};
+	/**
+	* ZC_RECV_ROULETTE_ITEM, failure: reconcile pending prize state from the server
+	*/
+	Roulette.onItemReceiveFailed = function onItemReceiveFailed() {
+		clearClaimTimer();
+		_claiming = false;
+		requestSyncState();
 	};
 	/**
 	* ZC_ACK_CLOSE_ROULETTE, success
@@ -505199,7 +505456,10 @@ function showMessage(msgId, color) {
 */
 function onOpenRoulette(pkt) {
 	if (pkt.result === 0) Roulette_default.onOpen(pkt);
-	else showMessage(2632, COLOR_ERROR);
+	else {
+		if (typeof Roulette_default.onOpenFailed === "function") Roulette_default.onOpenFailed(pkt);
+		showMessage(2632, COLOR_ERROR);
+	}
 }
 /**
 * Receive Roulette Info (item list)
@@ -505265,17 +505525,20 @@ function onCloseRoulette(pkt) {
 function onRecvRouletteItem(pkt) {
 	if (pkt.result === 0) {
 		if (typeof Roulette_default.onItemReceived === "function") Roulette_default.onItemReceived(pkt);
-	} else switch (pkt.result) {
-		case 1:
-			showMessage(2636, COLOR_ERROR);
-			break;
-		case 2:
-			showMessage(2637, COLOR_ERROR);
-			break;
-		case 3:
-			showMessage(2638, COLOR_ERROR);
-			break;
-		default: console.error("[Roulette] Failed to receive roulette item:", pkt.result);
+	} else {
+		switch (pkt.result) {
+			case 1:
+				showMessage(2636, COLOR_ERROR);
+				break;
+			case 2:
+				showMessage(2637, COLOR_ERROR);
+				break;
+			case 3:
+				showMessage(2638, COLOR_ERROR);
+				break;
+			default: console.error("[Roulette] Failed to receive roulette item:", pkt.result);
+		}
+		if (typeof Roulette_default.onItemReceiveFailed === "function") Roulette_default.onItemReceiveFailed(pkt);
 	}
 }
 /**
@@ -510663,6 +510926,7 @@ function cleanGameUI() {
 	MemorialDungeon_default.close();
 	EntryQueueEngine.clean();
 	AgencyJoinRequest_default.clean();
+	Roulette_default.clean();
 	const tasks = [
 		[BasicInfoController, "clean"],
 		[BasicInfoController, "remove"],

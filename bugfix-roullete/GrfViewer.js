@@ -242377,13 +242377,6 @@ var init_Escape = __esmMin((() => {
 		if (event.which === KEYS.ESCAPE || event.key === "Escape") {
 			if (_savePointPrompt) closeSavePointPrompt();
 			else if (this._host.style.display === "none") {
-				const roulette = this.manager?.components?.Roulette;
-				if (roulette && typeof roulette.isOpen === "function" && roulette.isOpen()) {
-					roulette.close();
-					event.preventDefault();
-					event.stopImmediatePropagation();
-					return;
-				}
 				this._host.style.display = "";
 				this.focus();
 			} else hideMenu();
@@ -473758,6 +473751,7 @@ var init_Roulette$1 = __esmMin((() => {
 	init_NetworkManager();
 	init_PacketStructure();
 	init_PacketVerManager();
+	init_KeyEventHandler();
 	init_RouletteLayout();
 	init_Roulette$3();
 	init_Roulette$2();
@@ -473769,6 +473763,10 @@ var init_Roulette$1 = __esmMin((() => {
 	* Create Component
 	*/
 	Roulette = new GUIComponent("Roulette", Roulette_default$1);
+	/**
+	* Use capture phase for keydown so Escape closes Roulette before Navigation and EscapeWindow
+	*/
+	Roulette.captureKeyEvents = true;
 	/**
 	* Render HTML
 	*/
@@ -473983,9 +473981,28 @@ var init_Roulette$1 = __esmMin((() => {
 		return !!(this._host && this.__active && this._host.style.display !== "none");
 	};
 	/**
-	* Close the Roulette window (when idle) and notify the server
+	* Handle Escape key to close the Roulette window when open without overriding
+	* higher-priority flows (skill targeting, visible Escape menu, editable inputs, or a
+	* higher-stacked Navigation window).
+	*
+	* @param {KeyboardEvent} event
 	*/
-	Roulette.close = onClickClose$1;
+	Roulette.onKeyDown = function onKeyDown(event) {
+		if ((event.key === "Escape" || event.which === KEYS.ESCAPE) && Roulette.isOpen()) {
+			const components = this.manager?.components;
+			const sts = components?.SkillTargetSelection;
+			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return;
+			const escape = components?.Escape;
+			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
+			const nav = components?.Navigation;
+			if (nav && nav.__active && nav._host && getComputedStyle(nav._host).display !== "none" && parseInt(nav._host.style.zIndex || 0, 10) > parseInt(this._host?.style.zIndex || 0, 10)) return;
+			const deepActive = KEYS.getDeepActiveElement();
+			if (deepActive && !this._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			onClickClose$1();
+		}
+	};
 	/**
 	* ZC_ACK_OPEN_ROULETTE, success
 	*
@@ -477799,7 +477816,11 @@ var init_Navigation = __esmMin((() => {
 	Navigation$1.onKeyDown = function onKeyDown(event) {
 		if (this.isEditableFocused()) return;
 		const hostDisplay = this._host ? getComputedStyle(this._host).display : "none";
-		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && hostDisplay !== "none") this.hide();
+		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && hostDisplay !== "none") {
+			const roulette = this.manager?.components?.Roulette;
+			if (roulette && typeof roulette.isOpen === "function" && roulette.isOpen() && parseInt(roulette._host?.style.zIndex || 0, 10) > parseInt(this._host?.style.zIndex || 0, 10)) return;
+			this.hide();
+		}
 	};
 	Navigation$1.captureKeyEvents = true;
 	/**
@@ -510883,8 +510904,8 @@ function onMapChange(pkt) {
 		SkillListMH_default.mercenary.append();
 		MobileUI_default.append();
 		JoystickUI_default.append();
-		Navigation_default.append();
 		Roulette_default.append();
+		Navigation_default.append();
 		onMapStart();
 		if (Configs.get("enableAchievements") && PacketVerManager_default.value >= 20150513 && hasTracked()) AchievementTracing_default.open();
 		PCGoldTimer_default.open();

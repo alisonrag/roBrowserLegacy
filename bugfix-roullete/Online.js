@@ -474871,8 +474871,8 @@ var init_Roulette$1 = __esmMin((() => {
 	};
 	/**
 	* Handle Escape key to close the Roulette window when open without overriding
-	* higher-priority flows (skill targeting, visible Escape menu, editable inputs, or a
-	* higher-stacked Navigation window).
+	* higher-priority flows (skill targeting, visible Escape menu, editable inputs, or
+	* higher-stacked foreground windows like Navigation or HotkeyGuide).
 	*
 	* @param {KeyboardEvent} event
 	*/
@@ -474883,8 +474883,11 @@ var init_Roulette$1 = __esmMin((() => {
 			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return;
 			const escape = components?.Escape;
 			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
-			const nav = components?.Navigation;
-			if (nav && nav.__active && nav._host && getComputedStyle(nav._host).display !== "none" && parseInt(nav._host.style.zIndex || 0, 10) > parseInt(this._host?.style.zIndex || 0, 10)) return;
+			const myZ = parseInt(this._host?.style.zIndex || 0, 10);
+			for (const name of ["Navigation", "HotkeyGuide"]) {
+				const other = components?.[name];
+				if (other && other.__active && other._host && getComputedStyle(other._host).display !== "none" && parseInt(other._host.style.zIndex || 0, 10) > myZ) return;
+			}
 			const deepActive = KEYS.getDeepActiveElement();
 			if (deepActive && !this._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return;
 			event.preventDefault();
@@ -478709,6 +478712,8 @@ var init_Navigation = __esmMin((() => {
 			const roulette = this.manager?.components?.Roulette;
 			if (roulette && typeof roulette.isOpen === "function" && roulette.isOpen() && parseInt(roulette._host?.style.zIndex || 0, 10) > parseInt(this._host?.style.zIndex || 0, 10)) return;
 			this.hide();
+			event.preventDefault();
+			event.stopImmediatePropagation();
 		}
 	};
 	Navigation$1.captureKeyEvents = true;

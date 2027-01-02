@@ -510811,7 +510811,7 @@ function onRequestTalk(user, text, target) {
 	if (chatLines > 7 && DB.isSuperNovice(SessionStorage_default.Entity._job)) {
 		if (Math.floor(BasicInfoController.base_exp / BasicInfoController.base_exp_next * 1e3) % 100 == 0) {
 			if (text == DB.getMessage(790)) snCounter = 1;
-			else if (snCounter == 1 && text == DB.getMessage(791) + " " + selfName + " " + DB.getMessage(792)) snCounter = 2;
+			else if (snCounter == 1 && (text == DB.getMessage(791) + " " + SessionStorage_default.Entity.display.name + " " + DB.getMessage(792) || text == DB.getMessage(791) + " " + selfName + " " + DB.getMessage(792))) snCounter = 2;
 			else if (snCounter == 2 && text == DB.getMessage(793)) snCounter = 3;
 			else if (snCounter == 3) {
 				snCounter = 0;

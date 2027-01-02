@@ -242353,11 +242353,18 @@ var init_Escape = __esmMin((() => {
 	*/
 	Escape.onKeyDown = function onKeyDown(event) {
 		if (event.which === KEYS.ESCAPE || event.key === "Escape") {
-			if (_savePointPrompt) closeSavePointPrompt();
-			else if (this._host.style.display === "none") {
+			if (_savePointPrompt) {
+				closeSavePointPrompt();
+				event.preventDefault();
+				event.stopImmediatePropagation();
+			} else if (this._host.style.display === "none") {
 				this._host.style.display = "";
 				this.focus();
-			} else hideMenu();
+			} else {
+				hideMenu();
+				event.preventDefault();
+				event.stopImmediatePropagation();
+			}
 		}
 	};
 	/**
@@ -473080,6 +473087,16 @@ var init_RodexIcon = __esmMin((() => {
 }));
 // src/UI/Components/Roulette/RouletteLayout.js
 /**
+* Server cooldown (rAthena clif_parse_roulette_generate / clif_parse_roulette_item)
+* in ms for a confirmed draw at `step`: max(1, 9 - step - 3) seconds.
+*
+* @param {number} step
+* @returns {number}
+*/
+function spinCooldownMs(step) {
+	return Math.max(1, 6 - (Number(step) || 0)) * 1e3;
+}
+/**
 * Number of cells in a row.
 *
 * @param {number} row
@@ -473235,7 +473252,7 @@ function spinFrames(step, idx) {
 		});
 	}
 }
-var START_BUTTON, PRIZE_BUTTON, PRIZE_SLOT, BONUS_SLOT, SPIN_DELAY_GROWTH, SPIN_COOLDOWN_MS;
+var START_BUTTON, PRIZE_BUTTON, PRIZE_SLOT, BONUS_SLOT, SPIN_DELAY_GROWTH;
 var init_RouletteLayout = __esmMin((() => {
 	/** Bitmap buttons (FUN_00b63c10) */
 	START_BUTTON = {
@@ -473256,8 +473273,6 @@ var init_RouletteLayout = __esmMin((() => {
 		y: 135
 	};
 	SPIN_DELAY_GROWTH = 1.34;
-	/** Server cooldown (rAthena clif_parse_roulette_generate) between spins in ms */
-	SPIN_COOLDOWN_MS = 6e3;
 }));
 // src/UI/Components/Roulette/Roulette.html?raw
 var Roulette_default$2;
@@ -473317,6 +473332,12 @@ function clearSyncTimer() {
 */
 function canStartNow() {
 	return _state$1.canStart && !_state$1.spinning && !_state$1.hasPrize && !_pendingStartTimer && Date.now() >= _cooldownEnd;
+}
+/**
+* @returns {boolean} whether GetWinPrize can send a claim request right now
+*/
+function canClaimNow() {
+	return _state$1.hasPrize && !_claiming && !_pendingClaimTimer && Date.now() >= _cooldownEnd;
 }
 /**
 * Query the server for the authoritative pending roulette state
@@ -473508,28 +473529,28 @@ function onClickStart() {
 	clearPendingStartTimer();
 	_pendingStartTimer = setTimeout(() => {
 		_pendingStartTimer = null;
-		if (!_state$1.spinning && Date.now() >= _cooldownEnd) {
-			_state$1.canStart = true;
-			refresh$4();
-		}
+		if (!_state$1.spinning && Date.now() >= _cooldownEnd) _state$1.canStart = true;
+		refresh$4();
 	}, REPLY_TIMEOUT_MS);
 	Network.sendPacket(new PACKET.CZ.REQ_GENERATE_ROULETTE());
-	updateArrows();
+	refresh$4();
 }
 /**
-* GetWinPrize: CZ_RECV_ROULETTE_ITEM while a prize is held
+* GetWinPrize: CZ_RECV_ROULETTE_ITEM while a prize is held and cooldown has elapsed
 */
 function onClickPrize() {
-	if (!_state$1.hasPrize || _claiming) return;
+	if (!canClaimNow()) return;
 	_claiming = true;
 	clearClaimTimer();
 	_pendingClaimTimer = setTimeout(() => {
 		_pendingClaimTimer = null;
 		_claiming = false;
+		refresh$4();
 	}, REPLY_TIMEOUT_MS);
 	const pkt = new PACKET.CZ.RECV_ROULETTE_ITEM();
 	pkt.condition = 0;
 	Network.sendPacket(pkt);
+	refresh$4();
 }
 /**
 * Run the spin: a box steps left across the row, lap after lap, slower
@@ -473544,14 +473565,13 @@ function startSpin() {
 	hideTooltip();
 	const frames = spinFrames(_state$1.step, _state$1.idx);
 	const startTime = Date.now();
-	_cooldownEnd = startTime + SPIN_COOLDOWN_MS;
+	const cooldownMs = spinCooldownMs(_state$1.step);
+	_cooldownEnd = startTime + cooldownMs;
 	_cooldownTimer = setTimeout(() => {
 		_cooldownTimer = null;
-		if (!_state$1.spinning && !_pendingStartTimer) {
-			_state$1.canStart = true;
-			refresh$4();
-		}
-	}, SPIN_COOLDOWN_MS);
+		if (!_state$1.spinning && !_pendingStartTimer) _state$1.canStart = true;
+		refresh$4();
+	}, cooldownMs);
 	let index = 0;
 	const tick = () => {
 		_spinTimer = null;
@@ -473709,8 +473729,12 @@ function refresh$4() {
 	const bonusSlot = root.querySelector(".slot.bonus");
 	fillCell(bonusSlot, bonus);
 	bonusSlot.classList.toggle("visible", !!bonus);
-	root.querySelector(".btn-start").classList.toggle("visible", isStartVisible(_state$1));
-	root.querySelector(".btn-prize").classList.toggle("visible", isPrizeButtonVisible(_state$1));
+	const btnStart = root.querySelector(".btn-start");
+	btnStart.classList.toggle("visible", isStartVisible(_state$1));
+	btnStart.disabled = !canStartNow();
+	const btnPrize = root.querySelector(".btn-prize");
+	btnPrize.classList.toggle("visible", isPrizeButtonVisible(_state$1));
+	btnPrize.disabled = !canClaimNow();
 	updateHighlight();
 	updateArrows();
 }
@@ -473760,7 +473784,8 @@ var init_Roulette$1 = __esmMin((() => {
 	* @var {object} Roulette state, mirrors the official client's roulette manager
 	*/
 	_state$1 = {
-		serial: 0,
+		openSerial: null,
+		boardSerial: null,
 		step: 0,
 		idx: 0,
 		hasPrize: false,
@@ -473930,7 +473955,8 @@ var init_Roulette$1 = __esmMin((() => {
 		_startHover = false;
 		_lastResult = null;
 		_highlightCol = null;
-		_state$1.serial = 0;
+		_state$1.openSerial = null;
+		_state$1.boardSerial = null;
 		_state$1.step = 0;
 		_state$1.idx = 0;
 		_state$1.hasPrize = false;
@@ -473967,18 +473993,7 @@ var init_Roulette$1 = __esmMin((() => {
 	*/
 	Roulette.onKeyDown = function onKeyDown(event) {
 		if ((event.key === "Escape" || event.which === KEYS.ESCAPE) && Roulette.isOpen()) {
-			const components = this.manager?.components;
-			const sts = components?.SkillTargetSelection;
-			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return;
-			const escape = components?.Escape;
-			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
-			const myZ = parseInt(this._host?.style.zIndex || 0, 10);
-			for (const name of ["Navigation", "HotkeyGuide"]) {
-				const other = components?.[name];
-				if (other && other.__active && other._host && getComputedStyle(other._host).display !== "none" && parseInt(other._host.style.zIndex || 0, 10) > myZ) return;
-			}
-			const deepActive = KEYS.getDeepActiveElement();
-			if (deepActive && !this._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return;
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			onClickClose$1();
@@ -473994,11 +474009,12 @@ var init_Roulette$1 = __esmMin((() => {
 		const wasSyncing = _syncPendingState;
 		_syncPendingState = false;
 		const sessionKey = getSessionKey();
-		if (_state$1.boardSession !== sessionKey || _state$1.serial !== pkt.serial) {
+		if (_state$1.boardSession !== sessionKey || _state$1.openSerial !== null && _state$1.openSerial !== pkt.serial) {
 			_state$1.items = [];
+			_state$1.boardSerial = null;
 			_lastResult = null;
 		}
-		_state$1.serial = pkt.serial;
+		_state$1.openSerial = pkt.serial;
 		_state$1.additionItemID = pkt.additionItemID;
 		_state$1.gold = pkt.goldPoint;
 		_state$1.silver = pkt.silverPoint;
@@ -474058,7 +474074,7 @@ var init_Roulette$1 = __esmMin((() => {
 	*/
 	Roulette.onRouletteInfo = function onRouletteInfo(pkt) {
 		_state$1.boardSession = getSessionKey();
-		_state$1.serial = pkt.serial;
+		_state$1.boardSerial = pkt.serial;
 		_state$1.items = pkt.items.filter((item) => item.row < 7 && item.position < rowLength(item.row));
 		renderBoard();
 		if (_openWhenListed) {
@@ -474085,7 +474101,7 @@ var init_Roulette$1 = __esmMin((() => {
 		_state$1.hasKnownRow = true;
 		_state$1.losing = losing;
 		_lastResult = {
-			serial: _state$1.serial,
+			serial: _state$1.openSerial,
 			step: validStep,
 			idx: pkt.idx,
 			losing
@@ -474124,6 +474140,7 @@ var init_Roulette$1 = __esmMin((() => {
 	Roulette.onItemReceiveFailed = function onItemReceiveFailed() {
 		clearClaimTimer();
 		_claiming = false;
+		refresh$4();
 		requestSyncState();
 	};
 	/**
@@ -477798,16 +477815,7 @@ var init_Navigation = __esmMin((() => {
 		if (this.isEditableFocused()) return;
 		const hostDisplay = this._host ? getComputedStyle(this._host).display : "none";
 		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && hostDisplay !== "none") {
-			const components = this.manager?.components;
-			const sts = components?.SkillTargetSelection;
-			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return;
-			const escape = components?.Escape;
-			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return;
-			const myZ = parseInt(this._host?.style.zIndex || 0, 10);
-			const roulette = components?.Roulette;
-			if (roulette && typeof roulette.isOpen === "function" && roulette.isOpen() && parseInt(roulette._host?.style.zIndex || 0, 10) > myZ) return;
-			const guide = components?.HotkeyGuide;
-			if (guide && guide.__active && guide._host && getComputedStyle(guide._host).display !== "none" && parseInt(guide._host.style.zIndex || 0, 10) > myZ) return;
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return;
 			this.hide();
 			event.preventDefault();
 			event.stopImmediatePropagation();
@@ -524151,6 +524159,35 @@ var init_UIManager = __esmMin((() => {
 			component.manager = this;
 			this.components[component.name] = component;
 			return component;
+		}
+		/**
+		* Whether a higher-priority Escape target (transient popup, skill targeting,
+		* visible Escape menu, focused editable field outside `component`, or a
+		* higher-stacked capture window) should handle Escape before `component`.
+		*
+		* @param {GUIComponent} component
+		* @returns {boolean}
+		*/
+		static hasHigherEscapeTarget(component) {
+			for (const comp of this.transientComponents) if (comp.__active && typeof comp.onKeyDown === "function" && comp._host && comp._host.style.display !== "none") return true;
+			const sts = this.components.SkillTargetSelection;
+			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return true;
+			const escape = this.components.Escape;
+			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return true;
+			const deepActive = KEYS.getDeepActiveElement();
+			if (deepActive && !component?._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return true;
+			const myZ = parseInt(component?._host?.style.zIndex || 0, 10);
+			const nonEscapeHuds = /* @__PURE__ */ new Set([
+				"ChatBox",
+				"ShortCuts",
+				"HomunInformations",
+				"PetInformations"
+			]);
+			for (const [name, other] of Object.entries(this.components)) {
+				if (other === component || nonEscapeHuds.has(name) || !other.__active || !other.captureKeyEvents || typeof other.onKeyDown !== "function" || !other._host) continue;
+				if (getComputedStyle(other._host).display !== "none" && parseInt(other._host.style.zIndex || 0, 10) > myZ) return true;
+			}
+			return false;
 		}
 		/**
 		* Get component stored in manager

@@ -275529,6 +275529,8 @@ var init_ChatRoom$1 = __esmMin((() => {
 			return true;
 		}
 		if (event.which === KEYS.ENTER) {
+			const deepActive = KEYS.getDeepActiveElement();
+			if (deepActive && !ChatRoom._host?.contains(document.activeElement) && (deepActive.tagName === "BUTTON" || deepActive.tagName === "UI-BUTTON" || deepActive.tagName === "A" || deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable || deepActive.getAttribute?.("role") === "button")) return true;
 			sendChatMessage();
 			event.stopImmediatePropagation();
 			return false;

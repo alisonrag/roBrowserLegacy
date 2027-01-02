@@ -20,9 +20,9 @@ import Texture from 'Utils/Texture.js';
 import glMatrix from 'Utils/gl-matrix.js';
 import Client from 'Core/Client.js';
 import Altitude from 'Renderer/Map/Altitude.js';
-import { GRAFFITI_CELLS, GRAFFITI_TEXTURE, GLYPH_PX, layoutGraffiti, graffitiUV } from './GraffitiSim.js';
+import { GRAFFITI_TEXTURE, GLYPH_PX, layoutGraffiti, graffitiUV, graffitiFootprint } from './GraffitiSim.js';
 import _vertexShader from './GroundEffect.vs?raw';
-import _fragmentShader from './GroundEffect.fs?raw';
+import _fragmentShader from './Graffiti.fs?raw';
 
 const mat4 = glMatrix.mat4;
 const _identity = mat4.create();
@@ -74,7 +74,7 @@ class Graffiti {
 	init(gl) {
 		this.gl = gl;
 		_live.add(this);
-		const plane = Altitude.generatePlane(this.x, this.y, GRAFFITI_CELLS);
+		const plane = Altitude.generatePlane(this.x, this.y, graffitiFootprint(this.angle));
 		if (!plane) {
 			return;
 		}

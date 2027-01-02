@@ -1157,14 +1157,7 @@ GraffitiInput.onSubmit = function onGraffitiSubmit(id, level, x, y, text) {
 		return;
 	}
 
-	let pkt;
-	if (PACKETVER.value >= 20190904) {
-		pkt = new PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3();
-	} else if (PACKETVER.value >= 20180307) {
-		pkt = new PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2();
-	} else {
-		pkt = new PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo();
-	}
+	const pkt = new PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo();
 	pkt.SKID = id;
 	pkt.selectedLevel = level;
 	pkt.xPos = x;

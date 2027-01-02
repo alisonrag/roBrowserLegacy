@@ -10,6 +10,7 @@
  */
 
 import BinaryWriter from 'Utils/BinaryWriter.js';
+import TextEncoding from 'Utils/CodepageManager.js';
 import PACKETVER from './PacketVerManager.js';
 import Struct from 'Utils/Struct.js';
 import Configs from 'Core/Configs.js';
@@ -1602,6 +1603,30 @@ PACKET.CZ.REQMAKINGITEM.prototype.build = function () {
 	return pkt_buf;
 };
 
+/**
+ * Encode a string into UTF-8 bytes without splitting multibyte characters or
+ * surrogate pairs, fitting within maxBytes.
+ *
+ * @param {string} str
+ * @param {number} maxBytes
+ * @return {Uint8Array}
+ */
+function encodeUtf8Within(str, maxBytes) {
+	const out = new Uint8Array(maxBytes);
+	let offset = 0;
+
+	for (const ch of String(str || '')) {
+		const bytes = TextEncoding.encode(ch, 'utf-8');
+		if (offset + bytes.length > maxBytes) {
+			break;
+		}
+		out.set(bytes, offset);
+		offset += bytes.length;
+	}
+
+	return out.subarray(0, offset);
+}
+
 // 0x190
 PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo = function PACKET_CZ_USE_SKILL_TOGROUND_MoreInfo() {
 	this.selectedLevel = 0;
@@ -1610,16 +1635,28 @@ PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo = function PACKET_CZ_USE_SKILL_TOGROUND_Mor
 	this.yPos = 0;
 	this.contents = '';
 };
+PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes = function () {
+	const proto = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.prototype;
+	if (typeof proto.getPacketVersion === 'function') {
+		const ver = proto.getPacketVersion();
+		if (ver) {
+			return Math.max(0, ver[2] - ver[7] - 1);
+		}
+	}
+	return PACKETVER.value >= 20190904 ? 20 : 79;
+};
 PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.prototype.build = function () {
 	const ver = this.getPacketVersion();
 	const pkt = new BinaryWriter(ver[2]);
+	const contentsLen = ver[2] - ver[7];
+	const encoded = encodeUtf8Within(this.contents, Math.max(0, contentsLen - 1));
 
 	pkt.writeShort(ver[1]);
 	pkt.view.setInt16(ver[3], this.selectedLevel, true);
 	pkt.view.setUint16(ver[4], this.SKID, true);
 	pkt.view.setInt16(ver[5], this.xPos, true);
 	pkt.view.setInt16(ver[6], this.yPos, true);
-	pkt.view.setString(ver[7], this.contents, 80);
+	new Uint8Array(pkt.buffer, ver[7], encoded.length).set(encoded);
 	return pkt;
 };
 
@@ -3530,48 +3567,6 @@ PACKET.CZ.USE_SKILL_TOGROUND2.prototype.build = function () {
 	pkt.writeShort(this.SKID, true);
 	pkt.writeShort(this.xPos, true);
 	pkt.writeShort(this.yPos, true);
-	return pkt;
-};
-
-// 0x367 (2018-03-07 .. 2019-09-03: 90 bytes, 80-byte contents)
-PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2 = function PACKET_CZ_USE_SKILL_TOGROUND_WITHTALKBOX2() {
-	this.selectedLevel = 0;
-	this.SKID = 0;
-	this.xPos = 0;
-	this.yPos = 0;
-	this.contents = '';
-};
-PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2.prototype.build = function () {
-	const pkt = new BinaryWriter(90);
-
-	pkt.writeShort(0x0367);
-	pkt.writeShort(this.selectedLevel, true);
-	pkt.writeUShort(this.SKID, true);
-	pkt.writeShort(this.xPos, true);
-	pkt.writeShort(this.yPos, true);
-	pkt.writeString(this.contents || '', 80);
-	pkt.view.setUint8(89, 0);
-	return pkt;
-};
-
-// 0x367 (2019-09-04+: 31 bytes, 21-byte null-terminated contents)
-PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3 = function PACKET_CZ_USE_SKILL_TOGROUND_WITHTALKBOX3() {
-	this.selectedLevel = 0;
-	this.SKID = 0;
-	this.xPos = 0;
-	this.yPos = 0;
-	this.contents = '';
-};
-PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3.prototype.build = function () {
-	const pkt = new BinaryWriter(31);
-
-	pkt.writeShort(0x0367);
-	pkt.writeShort(this.selectedLevel, true);
-	pkt.writeUShort(this.SKID, true);
-	pkt.writeShort(this.xPos, true);
-	pkt.writeShort(this.yPos, true);
-	pkt.writeString(this.contents || '', 21);
-	pkt.view.setUint8(30, 0);
 	return pkt;
 };
 

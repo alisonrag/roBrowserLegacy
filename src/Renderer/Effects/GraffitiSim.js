@@ -51,11 +51,11 @@ function glyphOf(c) {
 	if (n >= code('0') && n <= code('9')) {
 		return { glyph: n - code('0') + 54, w: WIDE };
 	}
+	if (c === '!') {
+		return { glyph: 52, w: NARROW };
+	}
 	if (c === '?') {
 		return { glyph: 53, w: NARROW };
-	}
-	if (c === '!') {
-		return { glyph: 54, w: NARROW };
 	}
 	return { glyph: -1, w: NARROW };
 }
@@ -129,4 +129,18 @@ export function graffitiUV(dx, dy, angle) {
 	const c = Math.cos(a);
 	const half = GRAFFITI_CELLS / 2;
 	return [1 - (dy * s + dx * c + half) / GRAFFITI_CELLS, (dy * c - dx * s + half) / GRAFFITI_CELLS];
+}
+
+/**
+ * Side of the axis-aligned cell square needed to cover the rotated
+ * GRAFFITI_CELLS x GRAFFITI_CELLS decal without clipping its corners.
+ *
+ * @param {number} angle facing in degrees
+ * @return {number} even integer >= GRAFFITI_CELLS
+ */
+export function graffitiFootprint(angle) {
+	const a = ((angle || 0) * Math.PI) / 180;
+	const span = GRAFFITI_CELLS * (Math.abs(Math.cos(a)) + Math.abs(Math.sin(a)));
+	const cells = Math.ceil(span - 1e-6);
+	return cells % 2 === 0 ? cells : cells + 1;
 }

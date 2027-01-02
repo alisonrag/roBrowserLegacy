@@ -9,7 +9,8 @@
 
 import Renderer from 'Renderer/Renderer.js';
 import KEYS from 'Controls/KeyEventHandler.js';
-import PACKETVER from 'Network/PacketVerManager.js';
+import PACKET from 'Network/PacketStructure.js';
+import TextEncoding from 'Utils/CodepageManager.js';
 import UIManager from 'UI/UIManager.js';
 import GUIComponent from 'UI/GUIComponent.js';
 import 'UI/Elements/Elements.js';
@@ -34,11 +35,54 @@ GraffitiInput.captureKeyEvents = true;
 let _target = null;
 
 /**
+ * Trim a string by full Unicode code points so its UTF-8 encoding fits
+ * within maxBytes.
+ *
+ * @param {string} str
+ * @param {number} maxBytes
+ * @return {string}
+ */
+function fitUtf8Bytes(str, maxBytes) {
+	let used = 0;
+	let out = '';
+
+	for (const ch of String(str || '')) {
+		const len = TextEncoding.encode(ch, 'utf-8').length;
+		if (used + len > maxBytes) {
+			break;
+		}
+		out += ch;
+		used += len;
+	}
+
+	return out;
+}
+
+/**
+ * Enforce the active packet's UTF-8 byte budget on the input element.
+ *
+ * @param {HTMLInputElement} input
+ * @return {boolean} true if the input value already fit without trimming
+ */
+function enforceByteLimit(input) {
+	const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
+	if (TextEncoding.encode(input.value, 'utf-8').length <= maxBytes) {
+		return true;
+	}
+	input.value = fitUtf8Bytes(input.value, maxBytes);
+	return false;
+}
+
+/**
  * Submit entered text and close window
  */
 function submit() {
 	const root = GraffitiInput.getRoot();
 	const input = root.querySelector('.input');
+	if (input && !enforceByteLimit(input)) {
+		input.focus();
+		return;
+	}
 	const text = input ? input.value : '';
 	const target = _target;
 
@@ -75,6 +119,12 @@ GraffitiInput.init = function init() {
 	const input = root.querySelector('.input');
 	if (input) {
 		input.addEventListener('mousedown', e => e.stopImmediatePropagation());
+		input.addEventListener('input', e => {
+			if (!e.isComposing) {
+				enforceByteLimit(input);
+			}
+		});
+		input.addEventListener('compositionend', () => enforceByteLimit(input));
 	}
 
 	const okBtn = root.querySelector('.btn.ok');
@@ -98,7 +148,7 @@ GraffitiInput.onAppend = function onAppend() {
 	const root = this.getRoot();
 	const input = root.querySelector('.input');
 	if (input) {
-		input.maxLength = PACKETVER.value >= 20190904 ? 20 : 79;
+		input.maxLength = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
 		input.value = '';
 		input.focus();
 	}

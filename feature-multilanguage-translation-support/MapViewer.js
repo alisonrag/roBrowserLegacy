@@ -152363,7 +152363,7 @@ var defaultStringsUrl, TOKEN_CHAR, PLACEHOLDER_REGEX, MENU_MARKER_REGEX, _dictio
 var init_TranslationManager = __esmMin((() => {
 	init_Configs();
 	init_Client();
-	defaultStringsUrl = (/* #__PURE__ */ Object.assign({}))["./strings.json"] || null;
+	defaultStringsUrl = new URL("./strings.json", "" + import.meta.url).href;
 	TOKEN_CHAR = "";
 	PLACEHOLDER_REGEX = /\{(\d+)\}/g;
 	MENU_MARKER_REGEX = /\uE000(\d+)\uE001/g;

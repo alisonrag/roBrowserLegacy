@@ -470692,6 +470692,7 @@ var init_CashShop$1 = __esmMin((() => {
 		const active = KEYS.getDeepActiveElement();
 		if (active && (active.tagName && /input|select|textarea/i.test(active.tagName) || active.isContentEditable)) return;
 		if ((event.which === KEYS.ESCAPE || event.key === "Escape") && this._host && this._host.parentNode) {
+			if (this.manager?.hasHigherEscapeTarget?.(this)) return;
 			const pkt = new PACKET.CZ.CASH_SHOP_CLOSE();
 			Network.sendPacket(pkt);
 			CashShop.remove();

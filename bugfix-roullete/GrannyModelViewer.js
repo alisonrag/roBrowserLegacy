@@ -524133,14 +524133,14 @@ var init_UIManager = __esmMin((() => {
 		}
 	})();
 	/**
-	* Capture-phase foreground windows that dismiss or handle Escape themselves.
-	* Excludes captureKeyEvents components that only guard editable inputs (e.g. Reputation, Trade, ChatBox).
+	* Capture-phase foreground windows that handle Escape outside editable inputs.
+	* Excludes captureKeyEvents components that only handle Escape/keys while an input
+	* is focused (e.g. Reputation, Trade, ChatBox, ChatRoom, WhisperBox, Captcha*, InputBox).
 	*/
 	_escapeForegroundWindows = /* @__PURE__ */ new Set([
 		"Bank",
 		"CashEmotionList",
 		"CashShop",
-		"ChatRoom",
 		"ChatRoomCreate",
 		"DressRoom",
 		"Enchant",
@@ -524162,7 +524162,6 @@ var init_UIManager = __esmMin((() => {
 		"SelectPackageItemBox",
 		"StylingShop",
 		"Vending",
-		"WhisperBox",
 		"WorldMap"
 	]);
 	/**
@@ -524221,6 +524220,10 @@ var init_UIManager = __esmMin((() => {
 			if (sts && sts.__active && sts._host && sts._host.style.display !== "none") return true;
 			const escape = this.components.Escape;
 			if (escape && escape.__active && escape._host && escape._host.style.display !== "none") return true;
+			for (const modalName of ["NpcBox", "NpcMenu"]) {
+				const modal = this.components[modalName];
+				if (modal && modal.__active && modal._host && modal._host.style.display !== "none") return true;
+			}
 			const deepActive = KEYS.getDeepActiveElement();
 			if (deepActive && !component?._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return true;
 			const myZ = parseInt(component?._host?.style.zIndex || 0, 10);

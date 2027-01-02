@@ -168436,6 +168436,25 @@ function readTrailingName(fp, end) {
 	return fp.readString(NAME_LENGTH);
 }
 /**
+* Encode a string into UTF-8 bytes without splitting multibyte characters or
+* surrogate pairs, fitting within maxBytes.
+*
+* @param {string} str
+* @param {number} maxBytes
+* @return {Uint8Array}
+*/
+function encodeUtf8Within(str, maxBytes) {
+	const out = new Uint8Array(maxBytes);
+	let offset = 0;
+	for (const ch of String(str || "")) {
+		const bytes = CodepageManager.encode(ch, "utf-8");
+		if (offset + bytes.length > maxBytes) break;
+		out.set(bytes, offset);
+		offset += bytes.length;
+	}
+	return out.subarray(0, offset);
+}
+/**
 * One store search result (PACKET_ZC_SEARCH_STORE_INFO_ACK_sub): item ids and
 * cards are 4 bytes from 2018-11-21, the five random options follow from
 * 2015-02-26; ZC_SEARCH_STORE_INFO_ACK2 moves the refine after the options
@@ -168557,6 +168576,7 @@ function runeResult(size, name) {
 var NAME_LENGTH, MAP_NAME_LENGTH_EXT, PACKET, RENEWAL, CLASSIC, UNUSED_PACKET;
 var init_PacketStructure = __esmMin((() => {
 	init_BinaryWriter();
+	init_CodepageManager();
 	init_PacketVerManager();
 	init_Configs();
 	NAME_LENGTH = 24;
@@ -169726,15 +169746,25 @@ var init_PacketStructure = __esmMin((() => {
 		this.yPos = 0;
 		this.contents = "";
 	};
+	PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes = function() {
+		const proto = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.prototype;
+		if (typeof proto.getPacketVersion === "function") {
+			const ver = proto.getPacketVersion();
+			if (ver) return Math.max(0, ver[2] - ver[7] - 1);
+		}
+		return PacketVerManager_default.value >= 20190904 ? 20 : 79;
+	};
 	PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.prototype.build = function() {
 		const ver = this.getPacketVersion();
 		const pkt = new BinaryWriter(ver[2]);
+		const contentsLen = ver[2] - ver[7];
+		const encoded = encodeUtf8Within(this.contents, Math.max(0, contentsLen - 1));
 		pkt.writeShort(ver[1]);
 		pkt.view.setInt16(ver[3], this.selectedLevel, true);
 		pkt.view.setUint16(ver[4], this.SKID, true);
 		pkt.view.setInt16(ver[5], this.xPos, true);
 		pkt.view.setInt16(ver[6], this.yPos, true);
-		pkt.view.setString(ver[7], this.contents, 80);
+		new Uint8Array(pkt.buffer, ver[7], encoded.length).set(encoded);
 		return pkt;
 	};
 	PACKET.CZ.REQNAME_BYGID = function PACKET_CZ_REQNAME_BYGID() {
@@ -171116,42 +171146,6 @@ var init_PacketStructure = __esmMin((() => {
 		pkt.writeShort(this.SKID, true);
 		pkt.writeShort(this.xPos, true);
 		pkt.writeShort(this.yPos, true);
-		return pkt;
-	};
-	PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2 = function PACKET_CZ_USE_SKILL_TOGROUND_WITHTALKBOX2() {
-		this.selectedLevel = 0;
-		this.SKID = 0;
-		this.xPos = 0;
-		this.yPos = 0;
-		this.contents = "";
-	};
-	PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2.prototype.build = function() {
-		const pkt = new BinaryWriter(90);
-		pkt.writeShort(871);
-		pkt.writeShort(this.selectedLevel, true);
-		pkt.writeUShort(this.SKID, true);
-		pkt.writeShort(this.xPos, true);
-		pkt.writeShort(this.yPos, true);
-		pkt.writeString(this.contents || "", 80);
-		pkt.view.setUint8(89, 0);
-		return pkt;
-	};
-	PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3 = function PACKET_CZ_USE_SKILL_TOGROUND_WITHTALKBOX3() {
-		this.selectedLevel = 0;
-		this.SKID = 0;
-		this.xPos = 0;
-		this.yPos = 0;
-		this.contents = "";
-	};
-	PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3.prototype.build = function() {
-		const pkt = new BinaryWriter(31);
-		pkt.writeShort(871);
-		pkt.writeShort(this.selectedLevel, true);
-		pkt.writeUShort(this.SKID, true);
-		pkt.writeShort(this.xPos, true);
-		pkt.writeShort(this.yPos, true);
-		pkt.writeString(this.contents || "", 21);
-		pkt.view.setUint8(30, 0);
 		return pkt;
 	};
 	PACKET.CZ.REQNAME2 = function PACKET_CZ_REQNAME2() {
@@ -185467,6 +185461,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -185830,6 +185834,16 @@ var init_PacketVersions = __esmMin((() => {
 				13,
 				14,
 				15
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2404,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			]
 		],
 		20130529: [
@@ -185853,6 +185867,16 @@ var init_PacketVersions = __esmMin((() => {
 				2138,
 				12,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2142,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME,
@@ -186098,6 +186122,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -186259,6 +186293,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -186563,6 +186607,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2383,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.USE_SKILL,
 				2385,
 				10,
@@ -186620,6 +186674,16 @@ var init_PacketVersions = __esmMin((() => {
 				869,
 				2,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -186856,6 +186920,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -187061,6 +187135,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -187335,6 +187419,16 @@ var init_PacketVersions = __esmMin((() => {
 				12
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2386,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.MOVE_ITEM_FROM_STORE_TO_BODY,
 				2390,
 				8,
@@ -187447,6 +187541,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -187642,6 +187746,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -187809,6 +187923,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -187980,6 +188104,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -188187,6 +188321,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -188375,6 +188519,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -188700,6 +188854,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2386,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ADD_FRIENDS,
 				2403,
 				26,
@@ -188785,6 +188949,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -188927,6 +189101,16 @@ var init_PacketVersions = __esmMin((() => {
 				866,
 				2,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -189221,6 +189405,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2332,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.CHANGE_DIRECTION,
 				2344,
 				5,
@@ -189390,6 +189584,16 @@ var init_PacketVersions = __esmMin((() => {
 				7,
 				2,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2215,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.ACK_STORE_PASSWORD,
@@ -189573,6 +189777,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2332,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQ_OPEN_BUYING_STORE,
 				2338,
 				-1,
@@ -189737,6 +189951,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -189872,6 +190096,16 @@ var init_PacketVersions = __esmMin((() => {
 				5,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -190070,6 +190304,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -190261,6 +190505,16 @@ var init_PacketVersions = __esmMin((() => {
 				10,
 				14,
 				18
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -190500,6 +190754,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -190649,6 +190913,16 @@ var init_PacketVersions = __esmMin((() => {
 				4,
 				8,
 				12
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -190841,6 +191115,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -191129,6 +191413,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2350,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME,
 				2363,
 				6,
@@ -191221,6 +191515,16 @@ var init_PacketVersions = __esmMin((() => {
 				7,
 				2,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2163,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_MOVE,
@@ -191617,6 +191921,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -191893,6 +192207,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2352,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQ_OPEN_BUYING_STORE,
 				2356,
 				-1,
@@ -192009,6 +192333,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -192208,6 +192542,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -192398,6 +192742,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -192547,6 +192901,16 @@ var init_PacketVersions = __esmMin((() => {
 				8,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -192738,6 +193102,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -192926,6 +193300,16 @@ var init_PacketVersions = __esmMin((() => {
 				869,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -193286,6 +193670,16 @@ var init_PacketVersions = __esmMin((() => {
 				2390,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2393,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			]
 		],
 		20151202: [
@@ -193361,6 +193755,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -193662,6 +194066,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2390,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_ACT,
 				2401,
 				7,
@@ -193752,6 +194166,16 @@ var init_PacketVersions = __esmMin((() => {
 				8,
 				9,
 				89
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2164,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.ACK_STORE_PASSWORD,
@@ -193988,6 +194412,16 @@ var init_PacketVersions = __esmMin((() => {
 				89
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2200,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_JOIN_REQ,
 				2218,
 				26,
@@ -194067,6 +194501,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -194301,6 +194745,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2184,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_JOIN_REQ,
 				2187,
 				26,
@@ -194509,6 +194963,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -194679,6 +195143,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -194836,6 +195310,16 @@ var init_PacketVersions = __esmMin((() => {
 				865,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -195063,6 +195547,16 @@ var init_PacketVersions = __esmMin((() => {
 				869,
 				36,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -195321,6 +195815,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2350,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ITEMLISTWIN_RES,
 				2363,
 				-1,
@@ -195405,6 +195909,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -195711,6 +196225,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2351,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME,
 				2373,
 				6,
@@ -195860,6 +196384,16 @@ var init_PacketVersions = __esmMin((() => {
 				10,
 				14,
 				18
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2174,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.ITEMLISTWIN_RES,
@@ -196029,6 +196563,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -196163,6 +196707,16 @@ var init_PacketVersions = __esmMin((() => {
 				869,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -196459,6 +197013,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2185,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.COMMAND_MER,
 				2187,
 				5,
@@ -196605,6 +197169,16 @@ var init_PacketVersions = __esmMin((() => {
 				12
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2194,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ENTER,
 				2197,
 				19,
@@ -196742,6 +197316,16 @@ var init_PacketVersions = __esmMin((() => {
 				867,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -196935,6 +197519,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -197167,6 +197761,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -197410,6 +198014,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2337,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME,
 				2338,
 				6,
@@ -197517,6 +198131,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -197709,6 +198333,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -197867,6 +198501,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -198069,6 +198713,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -198364,6 +199018,16 @@ var init_PacketVersions = __esmMin((() => {
 				6
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2181,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQ_TRADE_BUYING_STORE,
 				2185,
 				-1,
@@ -198478,6 +199142,16 @@ var init_PacketVersions = __esmMin((() => {
 				2174,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2175,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_TRADE_BUYING_STORE,
@@ -198637,6 +199311,16 @@ var init_PacketVersions = __esmMin((() => {
 				865,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_MOVE,
@@ -198832,6 +199516,16 @@ var init_PacketVersions = __esmMin((() => {
 				4,
 				8,
 				12
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2140,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SEARCH_STORE_INFO,
@@ -199097,6 +199791,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2328,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ITEMLISTWIN_RES,
 				2331,
 				-1,
@@ -199321,6 +200025,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2337,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.COMMAND_MER,
 				2338,
 				5,
@@ -199376,6 +200090,16 @@ var init_PacketVersions = __esmMin((() => {
 			]
 		],
 		20160720: [
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				866,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
 			[
 				PACKET.CZ.USE_SKILL,
 				867,
@@ -199592,6 +200316,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				1078,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_TIME,
 				1080,
 				6,
@@ -199797,6 +200531,16 @@ var init_PacketVersions = __esmMin((() => {
 				2183,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2184,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_CLOSE_BUYING_STORE,
@@ -200110,6 +200854,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2357,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_TIME,
 				2371,
 				6,
@@ -200136,6 +200890,16 @@ var init_PacketVersions = __esmMin((() => {
 			]
 		],
 		20160831: [
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				557,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
 			[
 				PACKET.CZ.ITEM_THROW,
 				870,
@@ -200397,6 +201161,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -200670,6 +201444,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2378,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_ACT,
 				2384,
 				7,
@@ -200777,6 +201561,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -200995,6 +201789,16 @@ var init_PacketVersions = __esmMin((() => {
 				15
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2199,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_ACT,
 				2202,
 				7,
@@ -201086,6 +201890,16 @@ var init_PacketVersions = __esmMin((() => {
 			]
 		],
 		20161005: [
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				514,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
 			[
 				PACKET.CZ.REQUEST_ACT,
 				872,
@@ -201438,6 +202252,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2385,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.COMMAND_MER,
 				2396,
 				5,
@@ -201520,6 +202344,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -201838,6 +202672,16 @@ var init_PacketVersions = __esmMin((() => {
 				12
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2398,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.CHANGE_DIRECTION,
 				2402,
 				5,
@@ -201915,6 +202759,16 @@ var init_PacketVersions = __esmMin((() => {
 				13,
 				14,
 				15
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2182,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.COMMAND_MER,
@@ -202085,6 +202939,16 @@ var init_PacketVersions = __esmMin((() => {
 				2141,
 				2,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2142,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_MOVE,
@@ -202349,6 +203213,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2336,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.USE_SKILL_TOGROUND,
 				2341,
 				10,
@@ -202449,6 +203323,16 @@ var init_PacketVersions = __esmMin((() => {
 				1079,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2140,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_MOVE,
@@ -202656,6 +203540,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -202824,6 +203718,16 @@ var init_PacketVersions = __esmMin((() => {
 				10,
 				14,
 				18
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -203032,6 +203936,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -203207,6 +204121,16 @@ var init_PacketVersions = __esmMin((() => {
 				8,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2139,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SEARCH_STORE_INFO,
@@ -203387,6 +204311,16 @@ var init_PacketVersions = __esmMin((() => {
 				5,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2149,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_OPEN_BUYING_STORE,
@@ -203599,6 +204533,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -203757,6 +204701,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -203962,6 +204916,16 @@ var init_PacketVersions = __esmMin((() => {
 				868,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -204215,6 +205179,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2203,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQ_OPEN_BUYING_STORE,
 				2213,
 				-1,
@@ -204431,6 +205405,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2181,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ACK_STORE_PASSWORD,
 				2182,
 				36,
@@ -204517,6 +205501,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.ITEMLISTWIN_RES,
@@ -204778,6 +205772,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2186,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_JOIN_REQ,
 				2187,
 				26,
@@ -204904,6 +205908,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -205102,6 +206116,16 @@ var init_PacketVersions = __esmMin((() => {
 				2073,
 				12,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2142,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SEARCH_STORE_INFO,
@@ -205339,6 +206363,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -205489,6 +206523,16 @@ var init_PacketVersions = __esmMin((() => {
 				870,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				871,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_TRADE_BUYING_STORE,
@@ -205719,6 +206763,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -205867,6 +206921,16 @@ var init_PacketVersions = __esmMin((() => {
 				8,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -206057,6 +207121,16 @@ var init_PacketVersions = __esmMin((() => {
 				7,
 				2,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -206350,6 +207424,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2360,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ADD_FRIENDS,
 				2370,
 				26,
@@ -206553,6 +207637,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2357,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.ADD_FRIENDS,
 				2362,
 				26,
@@ -206613,6 +207707,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_ACT,
@@ -206829,6 +207933,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -207016,6 +208130,16 @@ var init_PacketVersions = __esmMin((() => {
 				4,
 				6,
 				8
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2152,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SEARCH_STORE_INFO_NEXT_PAGE,
@@ -207308,6 +208432,16 @@ var init_PacketVersions = __esmMin((() => {
 				12
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2341,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.CHANGE_DIRECTION,
 				2356,
 				5,
@@ -207488,6 +208622,16 @@ var init_PacketVersions = __esmMin((() => {
 				0
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2220,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.MOVE_ITEM_FROM_BODY_TO_STORE,
 				2221,
 				8,
@@ -207654,6 +208798,16 @@ var init_PacketVersions = __esmMin((() => {
 				2,
 				4,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2219,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SEARCH_STORE_INFO_NEXT_PAGE,
@@ -207849,6 +209003,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2185,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_JOIN_REQ,
 				2201,
 				26,
@@ -207999,6 +209163,16 @@ var init_PacketVersions = __esmMin((() => {
 				2020,
 				26,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2050,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_TRADE_BUYING_STORE,
@@ -208189,6 +209363,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -208330,6 +209514,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -208569,6 +209763,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -208745,6 +209949,16 @@ var init_PacketVersions = __esmMin((() => {
 				2173,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2177,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SSILIST_ITEM_CLICK,
@@ -209053,6 +210267,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2394,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.SEARCH_STORE_INFO,
 				2403,
 				-1,
@@ -209121,6 +210345,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -209276,6 +210510,16 @@ var init_PacketVersions = __esmMin((() => {
 				4,
 				8,
 				12
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				866,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_ACT,
@@ -209495,6 +210739,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -209685,6 +210939,16 @@ var init_PacketVersions = __esmMin((() => {
 				18
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2181,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.USE_SKILL,
 				2184,
 				10,
@@ -209831,6 +211095,16 @@ var init_PacketVersions = __esmMin((() => {
 				641,
 				36,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				708,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQUEST_TIME,
@@ -210104,6 +211378,16 @@ var init_PacketVersions = __esmMin((() => {
 				5,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2192,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.MOVE_ITEM_FROM_BODY_TO_STORE,
@@ -210395,6 +211679,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2406,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.SEARCH_STORE_INFO_NEXT_PAGE,
 				2410,
 				2,
@@ -210550,6 +211844,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2363,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_BOOKING_REQ_REGISTER,
 				2370,
 				18,
@@ -210619,6 +211923,16 @@ var init_PacketVersions = __esmMin((() => {
 				4,
 				6,
 				8
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -210831,6 +212145,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -211000,6 +212324,16 @@ var init_PacketVersions = __esmMin((() => {
 				8,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -211233,6 +212567,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -211510,6 +212854,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2386,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQUEST_ACT,
 				2391,
 				7,
@@ -211565,6 +212919,16 @@ var init_PacketVersions = __esmMin((() => {
 				2069,
 				36,
 				0
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2073,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_OPEN_BUYING_STORE,
@@ -211754,6 +213118,16 @@ var init_PacketVersions = __esmMin((() => {
 				6,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -212050,6 +213424,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2334,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQ_CLOSE_BUYING_STORE,
 				2336,
 				2,
@@ -212143,6 +213527,16 @@ var init_PacketVersions = __esmMin((() => {
 				6,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -212307,6 +213701,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -212539,6 +213943,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -212865,6 +214279,16 @@ var init_PacketVersions = __esmMin((() => {
 				2
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2400,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.PARTY_JOIN_REQ,
 				2404,
 				26,
@@ -212890,6 +214314,16 @@ var init_PacketVersions = __esmMin((() => {
 				7,
 				2,
 				6
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -213249,6 +214683,16 @@ var init_PacketVersions = __esmMin((() => {
 				6,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2400,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			]
 		],
 		20180117: [
@@ -213323,6 +214767,16 @@ var init_PacketVersions = __esmMin((() => {
 				18,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -213453,6 +214907,16 @@ var init_PacketVersions = __esmMin((() => {
 				864,
 				6,
 				2
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQNAME_BYGID,
@@ -213669,6 +215133,16 @@ var init_PacketVersions = __esmMin((() => {
 				4
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				870,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME_BYGID,
 				872,
 				6,
@@ -213834,6 +215308,16 @@ var init_PacketVersions = __esmMin((() => {
 				6,
 				2,
 				4
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2071,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.SSILIST_ITEM_CLICK,
@@ -214012,6 +215496,16 @@ var init_PacketVersions = __esmMin((() => {
 			]
 		],
 		20180221: [
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				514,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
 			[
 				PACKET.CZ.ADD_FRIENDS,
 				1078,
@@ -214228,6 +215722,16 @@ var init_PacketVersions = __esmMin((() => {
 				10,
 				14,
 				18
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				2145,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
 			],
 			[
 				PACKET.CZ.REQ_CLICK_TO_BUYING_STORE,
@@ -214473,6 +215977,16 @@ var init_PacketVersions = __esmMin((() => {
 				8
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				871,
+				90,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME2,
 				872,
 				6,
@@ -214664,6 +216178,16 @@ var init_PacketVersions = __esmMin((() => {
 				10
 			],
 			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				871,
+				31,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
 				PACKET.CZ.REQNAME2,
 				872,
 				6,
@@ -214848,6 +216372,16 @@ var init_PacketVersions = __esmMin((() => {
 				PACKET.CZ.USE_SKILL_TOGROUND3,
 				2804,
 				12,
+				2,
+				4,
+				6,
+				8,
+				10
+			],
+			[
+				PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo,
+				871,
+				31,
 				2,
 				4,
 				6,
@@ -215409,7 +216943,6 @@ var init_PacketRegister = __esmMin((() => {
 		868: PACKET.CZ.MOVE_ITEM_FROM_BODY_TO_STORE2,
 		869: PACKET.CZ.MOVE_ITEM_FROM_STORE_TO_BODY2,
 		870: PACKET.CZ.USE_SKILL_TOGROUND2,
-		871: PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2,
 		872: PACKET.CZ.REQNAME2,
 		873: PACKET.CZ.REQNAME_BYGID2,
 		989: PACKET.AHC.GAME_GUARD,
@@ -396250,12 +397783,12 @@ function glyphOf(c) {
 		glyph: n - code("0") + 54,
 		w: WIDE
 	};
-	if (c === "?") return {
-		glyph: 53,
+	if (c === "!") return {
+		glyph: 52,
 		w: NARROW
 	};
-	if (c === "!") return {
-		glyph: 54,
+	if (c === "?") return {
+		glyph: 53,
 		w: NARROW
 	};
 	return {
@@ -396322,6 +397855,19 @@ function graffitiUV(dx, dy, angle) {
 	const half = 9;
 	return [1 - (dy * s + dx * c + half) / 18, (dy * c - dx * s + half) / 18];
 }
+/**
+* Side of the axis-aligned cell square needed to cover the rotated
+* GRAFFITI_CELLS x GRAFFITI_CELLS decal without clipping its corners.
+*
+* @param {number} angle facing in degrees
+* @return {number} even integer >= GRAFFITI_CELLS
+*/
+function graffitiFootprint(angle) {
+	const a = (angle || 0) * Math.PI / 180;
+	const span = 18 * (Math.abs(Math.cos(a)) + Math.abs(Math.sin(a)));
+	const cells = Math.ceil(span - 1e-6);
+	return cells % 2 === 0 ? cells : cells + 1;
+}
 var LINE_PX, LINE_END, WIDE, NARROW, code;
 var init_GraffitiSim = __esmMin((() => {
 	/** Height of a line of text, in pixels. */
@@ -396334,14 +397880,14 @@ var init_GraffitiSim = __esmMin((() => {
 	code = (c) => c.charCodeAt(0);
 }));
 // src/Renderer/Effects/GroundEffect.vs?raw
-var GroundEffect_default$1;
-var init_GroundEffect$1 = __esmMin((() => {
-	GroundEffect_default$1 = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\nout vec2 vTextureCoord;\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uRotationMat;\r\nvoid main(void) {\r\n    gl_Position    = uProjectionMat * uModelViewMat * vec4( aPosition.x, aPosition.y - 0.5, aPosition.z, 1.0);\r\n    gl_Position.z -= 0.01;\r\n    vTextureCoord  = (uRotationMat * vec4( aTextureCoord - 0.5, 1.0, 1.0)).xy + 0.5;\r\n}";
-}));
-// src/Renderer/Effects/GroundEffect.fs?raw
 var GroundEffect_default;
 var init_GroundEffect = __esmMin((() => {
-	GroundEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uSpriteRendererColor;\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    if (uSpriteRendererColor.a == 0.0) { discard; }\r\n    \r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n    \r\n    if (textureSample.a == 0.0 ) { discard; }\r\n    \r\n    fragColor = textureSample * uSpriteRendererColor;\r\n    \r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}";
+	GroundEffect_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec3 aPosition;\r\nin vec2 aTextureCoord;\r\nout vec2 vTextureCoord;\r\nuniform mat4 uModelViewMat;\r\nuniform mat4 uProjectionMat;\r\nuniform mat4 uRotationMat;\r\nvoid main(void) {\r\n    gl_Position    = uProjectionMat * uModelViewMat * vec4( aPosition.x, aPosition.y - 0.5, aPosition.z, 1.0);\r\n    gl_Position.z -= 0.01;\r\n    vTextureCoord  = (uRotationMat * vec4( aTextureCoord - 0.5, 1.0, 1.0)).xy + 0.5;\r\n}";
+}));
+// src/Renderer/Effects/Graffiti.fs?raw
+var Graffiti_default;
+var init_Graffiti$1 = __esmMin((() => {
+	Graffiti_default = "#version 300 es\r\nprecision highp float;\r\n\r\nin vec2 vTextureCoord;\r\nuniform sampler2D uDiffuse;\r\nuniform vec4 uSpriteRendererColor;\r\nuniform bool  uFogUse;\r\nuniform float uFogNear;\r\nuniform float uFogFar;\r\nuniform vec3  uFogColor;\r\nout vec4 fragColor;\r\n\r\nvoid main(void) {\r\n    if (uSpriteRendererColor.a == 0.0) { discard; }\r\n    if (vTextureCoord.x < 0.0 || vTextureCoord.x > 1.0 || vTextureCoord.y < 0.0 || vTextureCoord.y > 1.0) { discard; }\r\n\r\n    vec4 textureSample = texture( uDiffuse,  vTextureCoord.st );\r\n\r\n    if (textureSample.a == 0.0 ) { discard; }\r\n\r\n    fragColor = textureSample * uSpriteRendererColor;\r\n\r\n    if (uFogUse) {\r\n        float depth     = gl_FragCoord.z / gl_FragCoord.w;\r\n        float fogFactor = clamp((depth - uFogNear) / max(uFogFar - uFogNear, 0.0001), 0.0, 1.0);\r\n        fragColor    = mix( fragColor, vec4( uFogColor, fragColor.w ), fogFactor );\r\n    }\r\n}\r\n";
 }));
 // src/Renderer/Effects/Graffiti.js
 function loadAtlas() {
@@ -396368,8 +397914,8 @@ var init_Graffiti = __esmMin((() => {
 	init_Client();
 	init_Altitude();
 	init_GraffitiSim();
-	init_GroundEffect$1();
 	init_GroundEffect();
+	init_Graffiti$1();
 	_identity$1 = gl_matrix_default.mat4.create();
 	_color$1 = new Float32Array([
 		1,
@@ -396400,7 +397946,7 @@ var init_Graffiti = __esmMin((() => {
 		init(gl) {
 			this.gl = gl;
 			_live.add(this);
-			const plane = Altitude.generatePlane(this.x, this.y, 18);
+			const plane = Altitude.generatePlane(this.x, this.y, graffitiFootprint(this.angle));
 			if (!plane) return;
 			const data = new Float32Array(plane);
 			for (let i = 0; i < data.length; i += 5) {
@@ -396462,7 +398008,7 @@ var init_Graffiti = __esmMin((() => {
 			gl.drawArrays(gl.TRIANGLES, 0, this.vertCount);
 		}
 		static init(gl) {
-			_program$5 = WebGL_default.createShaderProgram(gl, GroundEffect_default$1, GroundEffect_default);
+			_program$5 = WebGL_default.createShaderProgram(gl, GroundEffect_default, Graffiti_default);
 			loadAtlas();
 			this.ready = true;
 		}
@@ -496098,10 +497644,45 @@ var init_GraffitiInput$1 = __esmMin((() => {
 }));
 // src/UI/Components/GraffitiInput/GraffitiInput.js
 /**
+* Trim a string by full Unicode code points so its UTF-8 encoding fits
+* within maxBytes.
+*
+* @param {string} str
+* @param {number} maxBytes
+* @return {string}
+*/
+function fitUtf8Bytes(str, maxBytes) {
+	let used = 0;
+	let out = "";
+	for (const ch of String(str || "")) {
+		const len = CodepageManager.encode(ch, "utf-8").length;
+		if (used + len > maxBytes) break;
+		out += ch;
+		used += len;
+	}
+	return out;
+}
+/**
+* Enforce the active packet's UTF-8 byte budget on the input element.
+*
+* @param {HTMLInputElement} input
+* @return {boolean} true if the input value already fit without trimming
+*/
+function enforceByteLimit(input) {
+	const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
+	if (CodepageManager.encode(input.value, "utf-8").length <= maxBytes) return true;
+	input.value = fitUtf8Bytes(input.value, maxBytes);
+	return false;
+}
+/**
 * Submit entered text and close window
 */
 function submit$1() {
 	const input = GraffitiInput.getRoot().querySelector(".input");
+	if (input && !enforceByteLimit(input)) {
+		input.focus();
+		return;
+	}
 	const text = input ? input.value : "";
 	const target = _target$1;
 	GraffitiInput.remove();
@@ -496117,7 +497698,8 @@ var GraffitiInput, _target$1, GraffitiInput_default;
 var init_GraffitiInput = __esmMin((() => {
 	init_Renderer();
 	init_KeyEventHandler();
-	init_PacketVerManager();
+	init_PacketStructure();
+	init_CodepageManager();
 	init_UIManager();
 	init_GUIComponent();
 	init_Elements();
@@ -496148,7 +497730,13 @@ var init_GraffitiInput = __esmMin((() => {
 			e.stopImmediatePropagation();
 		});
 		const input = root.querySelector(".input");
-		if (input) input.addEventListener("mousedown", (e) => e.stopImmediatePropagation());
+		if (input) {
+			input.addEventListener("mousedown", (e) => e.stopImmediatePropagation());
+			input.addEventListener("input", (e) => {
+				if (!e.isComposing) enforceByteLimit(input);
+			});
+			input.addEventListener("compositionend", () => enforceByteLimit(input));
+		}
 		const okBtn = root.querySelector(".btn.ok");
 		if (okBtn) okBtn.addEventListener("click", submit$1);
 		const cancelBtn = root.querySelector(".btn.cancel");
@@ -496162,7 +497750,7 @@ var init_GraffitiInput = __esmMin((() => {
 		this._host.style.top = `${Math.floor((Renderer.height - 120) / 2)}px`;
 		const input = this.getRoot().querySelector(".input");
 		if (input) {
-			input.maxLength = PacketVerManager_default.value >= 20190904 ? 20 : 79;
+			input.maxLength = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
 			input.value = "";
 			input.focus();
 		}
@@ -497761,10 +499349,7 @@ var init_Skill = __esmMin((() => {
 		const out = [];
 		const count = PathFinding_default.search(pos[0] | 0, pos[1] | 0, x | 0, y | 0, range, out, Altitude.TYPE.WALKABLE);
 		if (!count) return;
-		let pkt;
-		if (PacketVerManager_default.value >= 20190904) pkt = new PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX3();
-		else if (PacketVerManager_default.value >= 20180307) pkt = new PACKET.CZ.USE_SKILL_TOGROUND_WITHTALKBOX2();
-		else pkt = new PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo();
+		const pkt = new PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo();
 		pkt.SKID = id;
 		pkt.selectedLevel = level;
 		pkt.xPos = x;

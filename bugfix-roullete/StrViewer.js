@@ -470684,6 +470684,8 @@ var init_CashShop$1 = __esmMin((() => {
 			const pkt = new PACKET.CZ.CASH_SHOP_CLOSE();
 			Network.sendPacket(pkt);
 			CashShop.remove();
+			event.preventDefault();
+			event.stopImmediatePropagation();
 		}
 	};
 	CashShop.readPoints = function readPoints(cashPoint, kafraPoints, tab) {
@@ -524083,7 +524085,7 @@ function _prioritizeKeyDown() {
 		window.addEventListener("keydown", this._keyHandler, true);
 	}
 }
-var UIManager;
+var _escapeForegroundWindows, UIManager;
 var init_UIManager = __esmMin((() => {
 	init_GUIComponent();
 	init_Common$1();
@@ -524118,6 +524120,39 @@ var init_UIManager = __esmMin((() => {
 			document.head.appendChild(style);
 		}
 	})();
+	/**
+	* Capture-phase foreground windows that dismiss or handle Escape themselves.
+	* Excludes captureKeyEvents components that only guard editable inputs (e.g. Reputation, Trade, ChatBox).
+	*/
+	_escapeForegroundWindows = /* @__PURE__ */ new Set([
+		"Bank",
+		"CashEmotionList",
+		"CashShop",
+		"ChatRoom",
+		"ChatRoomCreate",
+		"DressRoom",
+		"Enchant",
+		"EntryQueue",
+		"EntryQueueHelp",
+		"GuildStorageLog",
+		"HotkeyGuide",
+		"ItemReform",
+		"Mail",
+		"MergeItem",
+		"Navigation",
+		"Barter",
+		"ExpandedBarter",
+		"VendingConfirm",
+		"PartyHelper",
+		"Roulette",
+		"RuneSystem",
+		"SearchStoreInfo",
+		"SelectPackageItemBox",
+		"StylingShop",
+		"Vending",
+		"WhisperBox",
+		"WorldMap"
+	]);
 	/**
 	* User Interface Manager
 	*/
@@ -524177,14 +524212,8 @@ var init_UIManager = __esmMin((() => {
 			const deepActive = KEYS.getDeepActiveElement();
 			if (deepActive && !component?._host?.contains(document.activeElement) && (deepActive.tagName === "INPUT" || deepActive.tagName === "TEXTAREA" || deepActive.tagName === "SELECT" || deepActive.isContentEditable)) return true;
 			const myZ = parseInt(component?._host?.style.zIndex || 0, 10);
-			const nonEscapeHuds = /* @__PURE__ */ new Set([
-				"ChatBox",
-				"ShortCuts",
-				"HomunInformations",
-				"PetInformations"
-			]);
 			for (const [name, other] of Object.entries(this.components)) {
-				if (other === component || nonEscapeHuds.has(name) || !other.__active || !other.captureKeyEvents || typeof other.onKeyDown !== "function" || !other._host) continue;
+				if (other === component || !_escapeForegroundWindows.has(name) || !other.__active || !other.captureKeyEvents || typeof other.onKeyDown !== "function" || !other._host) continue;
 				if (getComputedStyle(other._host).display !== "none" && parseInt(other._host.style.zIndex || 0, 10) > myZ) return true;
 			}
 			return false;

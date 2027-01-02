@@ -77,6 +77,17 @@ function fitUtf8Bytes(str, maxBytes) {
 }
 
 /**
+ * Normalize pasted or inserted text to single-line text, matching how single-line
+ * `<input>` elements convert embedded line breaks to spaces.
+ *
+ * @param {string} str
+ * @return {string}
+ */
+function normalizeSingleLine(str) {
+	return String(str || '').replace(/\r\n|[\r\n]/g, ' ');
+}
+
+/**
  * Record the current accepted input value and selection range.
  *
  * @param {HTMLInputElement} input
@@ -88,25 +99,29 @@ function saveSnapshot(input) {
 }
 
 /**
- * Replace the range [start, end] in `input` with `text` via an undo-aware
- * editing operation so native Undo/Redo works in browsers and Electron.
+ * Replace the range [start, end] in `input` with `text`.
+ * When `undoable` is true, uses an undo-aware editing command so native
+ * Undo/Redo works for pre-edit interceptions. When `undoable` is false,
+ * updates the value directly without pushing a separate undo entry.
  *
  * @param {HTMLInputElement} input
  * @param {number} start
  * @param {number} end
  * @param {string} text
+ * @param {boolean} [undoable=true]
  */
-function replaceSelectionUndoAware(input, start, end, text) {
+function replaceSelectionUndoAware(input, start, end, text, undoable = true) {
 	const expected = input.value.slice(0, start) + text + input.value.slice(end);
 	_applyingEdit = true;
 	try {
 		input.focus();
 		input.setSelectionRange(start, end);
 		const usedExec =
+			undoable &&
 			typeof document.execCommand === 'function' &&
 			(text.length > 0 ? document.execCommand('insertText', false, text) : document.execCommand('delete', false));
 		if (!usedExec || input.value !== expected) {
-			if (typeof input.setRangeText === 'function') {
+			if (!usedExec && typeof input.setRangeText === 'function') {
 				input.setRangeText(text, start, end, 'end');
 			} else {
 				input.value = expected;
@@ -131,18 +146,19 @@ function replaceSelectionUndoAware(input, start, end, text) {
  * @param {string} inserted
  * @param {string} suffix
  * @param {number} maxBytes
+ * @param {boolean} [undoable=true]
  * @return {boolean} true if at least one character was inserted
  */
-function applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes) {
+function applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes, undoable = true) {
 	const remaining = maxBytes - utf8ByteLength(prefix) - utf8ByteLength(suffix);
 	if (remaining <= 0) {
 		return false;
 	}
-	const clipped = fitUtf8Bytes(inserted, remaining);
+	const clipped = fitUtf8Bytes(normalizeSingleLine(inserted), remaining);
 	if (!clipped.length) {
 		return false;
 	}
-	replaceSelectionUndoAware(input, start, end, clipped);
+	replaceSelectionUndoAware(input, start, end, clipped, undoable);
 	return true;
 }
 
@@ -170,21 +186,19 @@ function enforceByteLimit(input) {
 		const replaceStart = prefix.length;
 		const replaceEnd = input.value.length - suffix.length;
 		const inserted = input.value.slice(replaceStart, replaceEnd);
-		if (applyLimitedInsert(input, replaceStart, replaceEnd, prefix, inserted, suffix, maxBytes)) {
-			return false;
-		}
-		if (replaceStart !== replaceEnd) {
-			replaceSelectionUndoAware(input, replaceStart, replaceEnd, '');
+		if (applyLimitedInsert(input, replaceStart, replaceEnd, prefix, inserted, suffix, maxBytes, false)) {
 			return false;
 		}
 	}
 
 	if (utf8ByteLength(_lastValue) <= maxBytes) {
-		replaceSelectionUndoAware(input, 0, input.value.length, _lastValue);
-		input.setSelectionRange(_lastSelStart, _lastSelEnd);
+		const selStart = _lastSelStart;
+		const selEnd = _lastSelEnd;
+		replaceSelectionUndoAware(input, 0, input.value.length, _lastValue, false);
+		input.setSelectionRange(selStart, selEnd);
 		saveSnapshot(input);
 	} else {
-		replaceSelectionUndoAware(input, 0, input.value.length, fitUtf8Bytes(input.value, maxBytes));
+		replaceSelectionUndoAware(input, 0, input.value.length, fitUtf8Bytes(input.value, maxBytes), false);
 	}
 	return false;
 }
@@ -249,10 +263,11 @@ GraffitiInput.init = function init() {
 			if (_applyingEdit || e.isComposing || composing || !e.inputType || !e.inputType.startsWith('insert')) {
 				return;
 			}
-			const inserted = e.data ?? e.dataTransfer?.getData('text/plain') ?? null;
-			if (inserted === null) {
+			const rawInserted = e.data ?? e.dataTransfer?.getData('text/plain') ?? null;
+			if (rawInserted === null) {
 				return;
 			}
+			const inserted = normalizeSingleLine(rawInserted);
 			const start = input.selectionStart ?? input.value.length;
 			const end = input.selectionEnd ?? input.value.length;
 			const prefix = input.value.slice(0, start);
@@ -260,7 +275,7 @@ GraffitiInput.init = function init() {
 			const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
 			if (utf8ByteLength(prefix) + utf8ByteLength(inserted) + utf8ByteLength(suffix) > maxBytes) {
 				e.preventDefault();
-				applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes);
+				applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes, true);
 			}
 		});
 		input.addEventListener('input', e => {

@@ -239327,6 +239327,9 @@ var init_WinStats = __esmMin((() => {
 	};
 }));
 // src/UI/Components/Guild/Guild.js
+function _displayPosName(name) {
+	return DB.translate(name || "");
+}
 function _hasStorageColumn() {
 	return parseInt(PacketVerManager_default.value, 10) >= 20140205;
 }
@@ -239736,13 +239739,17 @@ function _writeNotice(content) {
 	const subject = content?.querySelector(".subject");
 	const body = content?.querySelector(".notice");
 	if (!subject || !body) return;
+	const shownSubject = DB.translate(_notice.subject);
+	const shownBody = DB.translate(_notice.body);
 	if (SessionStorage_default.isGuildMaster) {
-		subject.value = _notice.subject;
-		body.value = _notice.body;
+		subject.value = shownSubject;
+		body.value = shownBody;
+		_noticeShown.subject = shownSubject;
+		_noticeShown.body = shownBody;
 		return;
 	}
-	subject.textContent = _notice.subject;
-	body.textContent = _notice.body;
+	subject.textContent = shownSubject;
+	body.textContent = shownBody;
 }
 /**
 * Helper: a tab's label in full, which its 64px cell ellipsises
@@ -239890,7 +239897,8 @@ function onValidate() {
 			for (const position of positions) {
 				const rank = _positions[parseInt(position.dataset.positionId, 10)];
 				if (!rank || rank.right === void 0) continue;
-				const posName = position.querySelector(".title input")?.value || "";
+				const inputPosName = position.querySelector(".title input")?.value || "";
+				const posName = inputPosName === rank._shownPosName ? rank.posName : inputPosName;
 				const typed = parseInt(position.querySelector(".tax input")?.value, 10) || 0;
 				const payRate = Math.min(99, Math.max(0, typed));
 				const owned = _hasStorageColumn() ? 273 : 17;
@@ -239918,8 +239926,10 @@ function onValidate() {
 			break;
 		}
 		case "notice": {
-			const subject = root.querySelector(".content.notice .subject")?.value || "";
-			const content = root.querySelector(".content.notice textarea.notice")?.value || "";
+			const subjectInput = root.querySelector(".content.notice .subject")?.value || "";
+			const bodyInput = root.querySelector(".content.notice textarea.notice")?.value || "";
+			const subject = subjectInput === _noticeShown.subject ? _notice.subject : subjectInput;
+			const content = bodyInput === _noticeShown.body ? _notice.body : bodyInput;
 			Guild.onNoticeUpdateRequest(subject, content);
 			break;
 		}
@@ -239980,7 +239990,7 @@ function updateMemberSort(root, activeTab) {
 		});
 	}
 }
-var ACCESS_UNKNOWN, TAB_MEMBERS, TAB_POSITIONS, INFO_BLANK_CELLS, INFO_ZERO_CELLS, AccessTypeBit, Guild, _memberViewTemplate, _positionViewTemplate, _expelViewTemplate, _noticeSubjectTemplate, _noticeBodyTemplate, _notice, _positions, _members, _skills, _pendingPositions, _positionsDirty, _positionsSelected, _sentPayRates, GUILD_PERM_STORAGE, PERMISSION_COLUMNS, GUILD_LEVEL_MAX, EMBLEM_SIDE, _btnIncSkillTemplate, _skpoints, _btnLevelUp, _totalExp, _guildAccess, _accessRequested, _checkbox_off, _checkbox_on, _hasMemo, GUILD_CONFIG, PORTRAIT_BOX, renderMemberFaces, Guild_default;
+var ACCESS_UNKNOWN, TAB_MEMBERS, TAB_POSITIONS, INFO_BLANK_CELLS, INFO_ZERO_CELLS, AccessTypeBit, Guild, _memberViewTemplate, _positionViewTemplate, _expelViewTemplate, _noticeSubjectTemplate, _noticeBodyTemplate, _notice, _noticeShown, _positions, _members, _skills, _pendingPositions, _positionsDirty, _positionsSelected, _sentPayRates, GUILD_PERM_STORAGE, PERMISSION_COLUMNS, GUILD_LEVEL_MAX, EMBLEM_SIDE, _btnIncSkillTemplate, _skpoints, _btnLevelUp, _totalExp, _guildAccess, _accessRequested, _checkbox_off, _checkbox_on, _hasMemo, GUILD_CONFIG, PORTRAIT_BOX, renderMemberFaces, Guild_default;
 var init_Guild$1 = __esmMin((() => {
 	init_DBManager();
 	init_SkillInfo();
@@ -240055,6 +240065,10 @@ var init_Guild$1 = __esmMin((() => {
 	Guild = new GUIComponent("Guild", Guild_default$1);
 	Guild.render = () => Guild_default$2;
 	_notice = {
+		subject: "",
+		body: ""
+	};
+	_noticeShown = {
 		subject: "",
 		body: ""
 	};
@@ -240201,7 +240215,7 @@ var init_Guild$1 = __esmMin((() => {
 				});
 				if (SessionStorage_default.isGuildMaster && !isSelf) ContextMenu_default.addElement(DB.getMessage(2923, "Assign Guild Leader"), () => {
 					const grade = _positions[member.GPositionID];
-					const text = DB.getMessage(2924, "Are you sure you want to assign %s as guild leader? After assigning your position will become %s").replace("%s", member.CharName || DB.getMessage(581, "Nameless")).replace("%s", grade && grade.posName ? grade.posName : "");
+					const text = DB.getMessage(2924, "Are you sure you want to assign %s as guild leader? After assigning your position will become %s").replace("%s", member.CharName || DB.getMessage(581, "Nameless")).replace("%s", _displayPosName(grade?.posName));
 					UIManager.showPromptBox(text, "ok", "cancel", () => {
 						Guild.onChangeMemberPosRequest([{
 							AID: member.AID,
@@ -240493,7 +240507,7 @@ var init_Guild$1 = __esmMin((() => {
 				const own = !member.GPositionID ? " disabled" : "";
 				let selectHTML = `<select class="changePosition member_${member.AID}_${member.GID}"${own}>`;
 				_positions.forEach((position, key) => {
-					selectHTML += `<option value="${position.positionID}" ${key === member.GPositionID ? "selected" : ""}>${_escapeHTML$2(position.posName)}</option>`;
+					selectHTML += `<option value="${position.positionID}" ${key === member.GPositionID ? "selected" : ""}>${_escapeHTML$2(_displayPosName(position.posName))}</option>`;
 				});
 				selectHTML += "</select>";
 				positionCell.innerHTML = selectHTML;
@@ -240515,8 +240529,9 @@ var init_Guild$1 = __esmMin((() => {
 					selectEl.addEventListener("change", showFullGrade);
 				}
 			} else {
-				positionCell.textContent = _positions[member.GPositionID].posName;
-				positionCell.title = _positions[member.GPositionID].posName;
+				const posLabel = _displayPosName(_positions[member.GPositionID].posName);
+				positionCell.textContent = posLabel;
+				positionCell.title = posLabel;
 			}
 		}
 		const jobCell = view.querySelector(".job");
@@ -240706,11 +240721,15 @@ var init_Guild$1 = __esmMin((() => {
 			if (idCell) idCell.textContent = rank.positionID;
 			if (isMaster) {
 				const titleInput = view.querySelector(".title input");
-				if (titleInput) titleInput.value = rank.posName;
+				if (titleInput) {
+					const shownPosName = _displayPosName(rank.posName);
+					rank._shownPosName = shownPosName;
+					titleInput.value = shownPosName;
+				}
 				const taxInput = view.querySelector(".tax input");
 				if (taxInput) taxInput.value = rank.payRate;
 			} else {
-				_asValue(view.querySelector(".title"), rank.posName, true);
+				_asValue(view.querySelector(".title"), _displayPosName(rank.posName), true);
 				_asValue(view.querySelector(".tax"), `${rank.payRate} %`);
 			}
 			for (const column in PERMISSION_COLUMNS) {
@@ -279297,7 +279316,6 @@ function onGuildPositions(pkt) {
 * @param {object} pkt - PACKET.ZC.POSITION_ID_NAME_INFO
 */
 function onGuildPositionsName(pkt) {
-	if (Array.isArray(pkt.memberList)) for (let i = 0; i < pkt.memberList.length; ++i) pkt.memberList[i].posName = DB.translate(pkt.memberList[i].posName);
 	Guild_default.setPositionsName(pkt.memberList);
 }
 /**
@@ -279348,13 +279366,11 @@ function onGuildSkillList(pkt) {
 * @param {object} pkt - PACKET.ZC.GUILD_NOTICE
 */
 function onGuildNotice(pkt) {
-	const subject = DB.translate(pkt.subject);
-	const notice = DB.translate(pkt.notice);
 	if (UI_default.li) {
-		ChatBox_default.addText("[ " + subject + " ]", ChatBox_default.TYPE.GUILD, ChatBox_default.FILTER.GUILD, "#FFFF63");
-		ChatBox_default.addText("[ " + notice + " ]", ChatBox_default.TYPE.GUILD, ChatBox_default.FILTER.GUILD, "#FFFF63");
+		ChatBox_default.addText("[ " + DB.translate(pkt.subject) + " ]", ChatBox_default.TYPE.GUILD, ChatBox_default.FILTER.GUILD, "#FFFF63");
+		ChatBox_default.addText("[ " + DB.translate(pkt.notice) + " ]", ChatBox_default.TYPE.GUILD, ChatBox_default.FILTER.GUILD, "#FFFF63");
 	}
-	Guild_default.setNotice(subject, notice);
+	Guild_default.setNotice(pkt.subject, pkt.notice);
 }
 /**
 * Get the ban list from server
@@ -521933,9 +521949,9 @@ function onConnectionAccepted(pkt) {
 	const count = _charServers.length;
 	const list = new Array(count);
 	for (i = 0; i < count; ++i) {
-		_charServers[i].name = DB.translate(_charServers[i].name, { preserveOnMissing: true });
+		const displayName = DB.translate(_charServers[i].name, { preserveOnMissing: true });
 		list[i] = _charServers[i].property ? DB.getMessage(482) + " " : "";
-		list[i] += _charServers[i].name;
+		list[i] += displayName;
 		list[i] += _charServers[i].state ? DB.getMessage(484) : " " + DB.getMessage(483).replace("%d", _charServers[i].usercount);
 	}
 	if (count === 1 && Configs.get("skipServerList")) {

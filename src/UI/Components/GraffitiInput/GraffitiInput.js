@@ -39,6 +39,9 @@ let _lastValue = '';
 let _lastSelStart = 0;
 let _lastSelEnd = 0;
 
+/** Guard against re-entering beforeinput/input while applying a clipped edit. */
+let _applyingEdit = false;
+
 /**
  * Compute UTF-8 byte length of a string.
  *
@@ -85,17 +88,52 @@ function saveSnapshot(input) {
 }
 
 /**
+ * Replace the range [start, end] in `input` with `text` via an undo-aware
+ * editing operation so native Undo/Redo works in browsers and Electron.
+ *
+ * @param {HTMLInputElement} input
+ * @param {number} start
+ * @param {number} end
+ * @param {string} text
+ */
+function replaceSelectionUndoAware(input, start, end, text) {
+	const expected = input.value.slice(0, start) + text + input.value.slice(end);
+	_applyingEdit = true;
+	try {
+		input.focus();
+		input.setSelectionRange(start, end);
+		const usedExec =
+			typeof document.execCommand === 'function' &&
+			(text.length > 0 ? document.execCommand('insertText', false, text) : document.execCommand('delete', false));
+		if (!usedExec || input.value !== expected) {
+			if (typeof input.setRangeText === 'function') {
+				input.setRangeText(text, start, end, 'end');
+			} else {
+				input.value = expected;
+				const caret = start + text.length;
+				input.setSelectionRange(caret, caret);
+			}
+		}
+	} finally {
+		_applyingEdit = false;
+	}
+	saveSnapshot(input);
+}
+
+/**
  * Insert as many full UTF-8 code points from `inserted` as fit between `prefix`
  * and `suffix` without erasing any unedited text.
  *
  * @param {HTMLInputElement} input
+ * @param {number} start
+ * @param {number} end
  * @param {string} prefix
  * @param {string} inserted
  * @param {string} suffix
  * @param {number} maxBytes
  * @return {boolean} true if at least one character was inserted
  */
-function applyLimitedInsert(input, prefix, inserted, suffix, maxBytes) {
+function applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes) {
 	const remaining = maxBytes - utf8ByteLength(prefix) - utf8ByteLength(suffix);
 	if (remaining <= 0) {
 		return false;
@@ -104,10 +142,7 @@ function applyLimitedInsert(input, prefix, inserted, suffix, maxBytes) {
 	if (!clipped.length) {
 		return false;
 	}
-	input.value = prefix + clipped + suffix;
-	const caret = prefix.length + clipped.length;
-	input.setSelectionRange(caret, caret);
-	saveSnapshot(input);
+	replaceSelectionUndoAware(input, start, end, clipped);
 	return true;
 }
 
@@ -132,18 +167,24 @@ function enforceByteLimit(input) {
 		input.value.endsWith(suffix) &&
 		input.value.length >= prefix.length + suffix.length
 	) {
-		const inserted = input.value.slice(prefix.length, input.value.length - suffix.length);
-		if (applyLimitedInsert(input, prefix, inserted, suffix, maxBytes)) {
+		const replaceStart = prefix.length;
+		const replaceEnd = input.value.length - suffix.length;
+		const inserted = input.value.slice(replaceStart, replaceEnd);
+		if (applyLimitedInsert(input, replaceStart, replaceEnd, prefix, inserted, suffix, maxBytes)) {
+			return false;
+		}
+		if (replaceStart !== replaceEnd) {
+			replaceSelectionUndoAware(input, replaceStart, replaceEnd, '');
 			return false;
 		}
 	}
 
 	if (utf8ByteLength(_lastValue) <= maxBytes) {
-		input.value = _lastValue;
+		replaceSelectionUndoAware(input, 0, input.value.length, _lastValue);
 		input.setSelectionRange(_lastSelStart, _lastSelEnd);
-	} else {
-		input.value = fitUtf8Bytes(input.value, maxBytes);
 		saveSnapshot(input);
+	} else {
+		replaceSelectionUndoAware(input, 0, input.value.length, fitUtf8Bytes(input.value, maxBytes));
 	}
 	return false;
 }
@@ -205,7 +246,7 @@ GraffitiInput.init = function init() {
 		input.addEventListener('keyup', syncSelection);
 		input.addEventListener('mouseup', syncSelection);
 		input.addEventListener('beforeinput', e => {
-			if (e.isComposing || composing || !e.inputType || !e.inputType.startsWith('insert')) {
+			if (_applyingEdit || e.isComposing || composing || !e.inputType || !e.inputType.startsWith('insert')) {
 				return;
 			}
 			const inserted = e.data ?? e.dataTransfer?.getData('text/plain') ?? null;
@@ -219,11 +260,11 @@ GraffitiInput.init = function init() {
 			const maxBytes = PACKET.CZ.USE_SKILL_TOGROUNDMoreInfo.getMaxContentsBytes();
 			if (utf8ByteLength(prefix) + utf8ByteLength(inserted) + utf8ByteLength(suffix) > maxBytes) {
 				e.preventDefault();
-				applyLimitedInsert(input, prefix, inserted, suffix, maxBytes);
+				applyLimitedInsert(input, start, end, prefix, inserted, suffix, maxBytes);
 			}
 		});
 		input.addEventListener('input', e => {
-			if (!e.isComposing && !composing) {
+			if (!_applyingEdit && !e.isComposing && !composing) {
 				enforceByteLimit(input);
 			}
 		});
